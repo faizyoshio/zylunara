@@ -454,6 +454,19 @@ fn release_shell_mutex(_guard: Option<isize>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Both apply tests drive cmd_apply, which on Windows waits on the
+    /// machine-global Local\ZylunaraShell mutex. Running them in parallel
+    /// makes one test look like a still-running shell to the other, so
+    /// serialize them.
+    static APPLY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn apply_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        APPLY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -507,20 +520,32 @@ mod tests {
 
     #[test]
     fn apply_swaps_and_cleans_up_when_healthy() {
+        let _guard = apply_test_guard();
         let (root, mut args) = fixture("healthy");
         let marker = root.join("update").join("healthy-0.9.0");
-        // The helper deletes any stale marker before relaunch;
-        // the new shell writes it once up. Simulate that.
+        // The helper deletes any stale marker before relaunch; the new
+        // shell writes it once up. Simulate a shell that keeps the
+        // marker present until told to stop: a single timed write races
+        // the helper's stale-marker deletion (on Windows the mutex wait
+        // can delay the swap past the write, the marker gets deleted,
+        // and the apply rolls back).
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
         let marker_thread = marker.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            write(&marker_thread, "ok");
+        let stop_thread = stop.clone();
+        let writer = std::thread::spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                write(&marker_thread, "ok");
+                std::thread::sleep(Duration::from_millis(100));
+            }
         });
         args.push("--health-marker".into());
         args.push(marker.to_string_lossy().into_owned());
         args.push("--health-timeout-secs".into());
         args.push("5".into());
-        cmd_apply(&args).expect("healthy apply");
+        let result = cmd_apply(&args);
+        stop.store(true, Ordering::Relaxed);
+        writer.join().expect("marker writer");
+        result.expect("healthy apply");
         assert_eq!(
             std::fs::read_to_string(root.join("install/zylunara.exe")).unwrap(),
             "new-shell"
@@ -532,6 +557,7 @@ mod tests {
 
     #[test]
     fn apply_rolls_back_without_health_marker() {
+        let _guard = apply_test_guard();
         let (root, mut args) = fixture("rollback");
         args.push("--health-timeout-secs".into());
         args.push("1".into());
