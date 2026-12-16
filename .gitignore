@@ -1,0 +1,19 @@
+# Rust build output
+/target
+**/*.rs.bk
+
+# Local build artifacts / release zips
+*.zip
+*.pdb
+*.exe
+*.dll
+*.lib
+
+# OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local settings / logs (never commit user settings)
+settings.toml
+*.log

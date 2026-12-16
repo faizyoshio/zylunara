@@ -1,0 +1,11 @@
+[package]
+name = "zylunara-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Versioned binary framing for Zylunara shell/app IPC (pure encode/decode, transport-agnostic)"
+
+# Intentionally zero external dependencies: this crate must build and test
+# offline, on Linux CI, and on Windows with no network access.
+[dependencies]

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zylunara-core",
+    "crates/zylunara",
+    "crates/zylunara-files",
+    "crates/zylunara-apps",
+    "crates/zylunara-ipc",
+    "crates/zylunara-ui",
+    "crates/zylunara-updater",
+    "crates/zylunara-render",
+]
+
+[workspace.package]
+# 0.18.0: Phase 9 GPU audit fixes + optimizations on top of the
+# eight roadmap phases. 1.0.0 waits for the Windows manual test
+# pass (see CHANGELOG.md / docs/ROADMAP.md).
+version = "0.18.0"
+edition = "2021"
+rust-version = "1.82" # windows 0.62 requires 1.82 (audit L1)
+license = "MIT OR Apache-2.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

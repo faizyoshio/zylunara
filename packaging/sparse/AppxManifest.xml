@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse package manifest SKELETON for Zylunara package identity.
+
+  This is NOT a signed package and does nothing by itself. It exists
+  so that, once Mason has an Authenticode certificate, granting the
+  installed (unpackaged) Zylunara binaries a package identity is a
+  packaging step instead of a research project. See
+  docs/PACKAGE-IDENTITY.md for the exact steps and gates.
+
+  Before use you MUST replace:
+    - Identity/@Name and @Publisher with values matching the
+      signing certificate subject.
+    - Identity/@Version with the release version (four parts).
+    - Application/@Executable paths if the install layout changes.
+  The manifest must then be packed with makeappx and signed with
+  signtool using Mason's certificate; the certificate subject must
+  match Identity/@Publisher exactly or Windows rejects the package.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap rescap desktop">
+
+  <Identity
+    Name="REPLACE.WITH.PACKAGE.NAME"
+    Publisher="CN=REPLACE WITH CERTIFICATE SUBJECT"
+    Version="0.18.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Zylunara</DisplayName>
+    <PublisherDisplayName>REPLACE WITH PUBLISHER NAME</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="id-ID" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <!-- The shell itself. ExternalLocation (sparse package) points
+         at the NSIS install directory; the binaries stay unpackaged
+         on disk and gain identity only through this registration. -->
+    <Application Id="ZylunaraShell"
+      Executable="zylunara.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Zylunara"
+        Description="Zylunara desktop shell"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- runFullTrust is required for a sparse/full-trust desktop
+         package. Notification-listener and radio capabilities are
+         deliberately NOT declared here: declaring them without the
+         signed package + user consent flow would be faking the
+         feature. Add them only together with the helper in
+         docs/PACKAGE-IDENTITY.md. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

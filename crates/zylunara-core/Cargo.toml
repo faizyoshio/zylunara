@@ -1,0 +1,11 @@
+[package]
+name = "zylunara-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Platform-independent core logic for Zylunara (settings, theme, dock, menus, search, localization)"
+
+# Intentionally zero external dependencies: this crate must build and test
+# offline, on Linux CI, and on Windows with no network access.
+[dependencies]
