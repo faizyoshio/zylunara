@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-core:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Core + IPC tests
+        run: cargo test --locked -p zylunara-core -p zylunara-ipc -p zylunara-updater -p zylunara-render
+      - name: Clippy (core + IPC)
+        run: cargo clippy --locked -p zylunara-core -p zylunara-ipc --all-targets -- -D warnings
+
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Core + IPC tests
+        run: cargo test --locked -p zylunara-core -p zylunara-ipc -p zylunara-updater -p zylunara-render
+      - name: Clippy (workspace)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build release binaries
+        run: cargo build --locked --release -p zylunara -p zylunara-files -p zylunara-apps -p zylunara-updater
+      # Lets Mason download ready-to-run .exe files from the Actions run
+      # page for the Windows runtime test, no local Rust toolchain needed.
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: zylunara-windows-${{ github.sha }}
+          path: |
+            target/release/zylunara.exe
+            target/release/zylunara-files.exe
+            target/release/zylunara-apps.exe
+            target/release/zylunara-updater.exe
+          if-no-files-found: error
