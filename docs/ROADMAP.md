@@ -433,7 +433,7 @@ nol-dependency dipin test vector FIPS/RFC 8032.
 `apply` (tunggu mutex shell, jurnal swapping, backup, tukar,
 awaiting_health, penanda sehat, rollback otomatis), `recover`.
 Flag shell `--version/--quit/--autostart/--after-update`.
-Versi workspace **0.18.0** (Fase 9 GPU + perbaikan audit/optimasi 9.1; sebelumnya 0.9.0) (1.0.0 menunggu tes manual lolos),
+Versi workspace **0.19.0** (rombak visual Dock + menu bar setelah tes Windows pertama; sebelumnya 0.18.0) (1.0.0 menunggu tes manual lolos),
 `CHANGELOG.md` id/en, packaging `scripts/package.{ps1,sh}`,
 workflow rilis tag `v*` (signing Authenticode hanya kalau
 secret ada, rilis draft berlabel unsigned jujur kalau tidak).

@@ -54,8 +54,14 @@ impl Color {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeTokens {
     pub appearance: Appearance,
-    /// Glass surface fill (menu bar, dock, panels).
+    /// Glass surface fill (menu bar, panels).
     pub glass_fill: Color,
+    /// Dock pill fill (0.19.0): slightly deeper than `glass_fill`
+    /// and a touch more transparent, so the pill reads as its own
+    /// floating surface over any wallpaper.
+    pub dock_fill: Color,
+    /// Dock pill hairline border.
+    pub dock_border: Color,
     /// Solid window background.
     pub window_background: Color,
     pub foreground: Color,
@@ -81,6 +87,8 @@ impl ThemeTokens {
             Appearance::Light => ThemeTokens {
                 appearance,
                 glass_fill: Color::rgba(246, 246, 248, 255).with_alpha(opacity),
+                dock_fill: Color::rgba(246, 246, 248, 255).with_alpha(opacity * 0.82),
+                dock_border: Color::rgba(0, 0, 0, 56),
                 window_background: Color::rgba(255, 255, 255, 255),
                 foreground: Color::rgba(24, 24, 28, 255),
                 foreground_secondary: Color::rgba(96, 96, 104, 255),
@@ -94,6 +102,8 @@ impl ThemeTokens {
             _ => ThemeTokens {
                 appearance: Appearance::Dark,
                 glass_fill: Color::rgba(32, 32, 38, 255).with_alpha(opacity),
+                dock_fill: Color::rgba(28, 28, 32, 255).with_alpha(opacity * 0.82),
+                dock_border: Color::rgba(255, 255, 255, 72),
                 window_background: Color::rgba(28, 28, 32, 255),
                 foreground: Color::rgba(242, 242, 246, 255),
                 foreground_secondary: Color::rgba(168, 168, 176, 255),
@@ -110,6 +120,27 @@ impl ThemeTokens {
     pub fn text_contrast_ok(&self) -> bool {
         self.foreground.contrast_ratio(self.window_background) >= 4.5
     }
+
+    /// Foreground text on the glass fill must stay readable (WCAG
+    /// AA, >= 4.5) no matter what is behind the glass: the fill is
+    /// composited over pure black *and* pure white (the two
+    /// extremes of wallpaper/blur backdrop) and both must pass.
+    pub fn glass_contrast_ok(&self) -> bool {
+        [Color::rgba(0, 0, 0, 255), Color::rgba(255, 255, 255, 255)]
+            .iter()
+            .all(|backdrop| {
+                let composited = composite_over(self.glass_fill, *backdrop);
+                self.foreground.contrast_ratio(composited) >= 4.5
+            })
+    }
+}
+
+/// Alpha-composite `fg` over opaque `bg` (simple source-over in
+/// sRGB space, matching how the renderer blends the glass fill).
+fn composite_over(fg: Color, bg: Color) -> Color {
+    let a = fg.a as f32 / 255.0;
+    let mix = |f: u8, b: u8| (f as f32 * a + b as f32 * (1.0 - a)).round() as u8;
+    Color::rgba(mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b), 255)
 }
 
 #[cfg(test)]
@@ -126,6 +157,38 @@ mod tests {
             let tokens = ThemeTokens::from_settings(&s, true);
             assert!(tokens.text_contrast_ok(), "{appearance:?} contrast too low");
         }
+    }
+
+    #[test]
+    fn dock_tokens_and_glass_contrast() {
+        // Default opacity 0.72: dock alpha = 0.72 * 0.82 ~= 0.59 (~150).
+        let dark = ThemeTokens::from_settings(&Settings::default(), true);
+        assert_eq!(
+            (dark.dock_fill.r, dark.dock_fill.g, dark.dock_fill.b),
+            (28, 28, 32)
+        );
+        assert!(
+            (dark.dock_fill.a as i32 - 150).abs() <= 1,
+            "{}",
+            dark.dock_fill.a
+        );
+        assert_eq!(dark.dock_border, Color::rgba(255, 255, 255, 72));
+        assert!(dark.glass_contrast_ok(), "dark glass contrast");
+
+        let light = ThemeTokens::from_settings(
+            &Settings {
+                appearance: Appearance::Light,
+                ..Settings::default()
+            },
+            true,
+        );
+        assert_eq!(
+            (light.dock_fill.r, light.dock_fill.g, light.dock_fill.b),
+            (246, 246, 248)
+        );
+        assert_eq!(light.dock_fill.a, dark.dock_fill.a);
+        assert_eq!(light.dock_border, Color::rgba(0, 0, 0, 56));
+        assert!(light.glass_contrast_ok(), "light glass contrast");
     }
 
     #[test]

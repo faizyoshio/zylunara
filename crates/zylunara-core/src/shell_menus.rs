@@ -17,6 +17,8 @@ pub const ACTION_SEARCH: &str = "zylunara.search";
 pub const ACTION_TOGGLE_THEME: &str = "zylunara.toggle_theme";
 pub const ACTION_EXIT: &str = "zylunara.exit";
 pub const ACTION_DOCK_OPEN: &str = "dock.open";
+pub const ACTION_DOCK_TOGGLE_PIN: &str = "dock.toggle_pin";
+pub const ACTION_DOCK_RESET: &str = "dock.reset";
 pub const ACTION_TITLEBAR_TOGGLE_APP: &str = "zylunara.titlebar_toggle_app";
 pub const ACTION_ALARM_SNOOZE: &str = "zylunara.alarm_snooze";
 pub const ACTION_ALARM_DISMISS: &str = "zylunara.alarm_dismiss";
@@ -31,6 +33,10 @@ pub enum ShellAction {
     ToggleTheme,
     Exit,
     DockOpen,
+    /// Pin/unpin the Dock tile the context menu was opened on.
+    DockTogglePin,
+    /// Reset Dock contents to the defaults (clears custom pins).
+    DockReset,
     /// Opt the current foreground app in/out of Phase 6 title bars.
     ToggleTitlebarApp,
     AlarmSnooze,
@@ -47,6 +53,8 @@ pub fn action_for_id(id: &str) -> Option<ShellAction> {
         ACTION_TOGGLE_THEME => Some(ShellAction::ToggleTheme),
         ACTION_EXIT => Some(ShellAction::Exit),
         ACTION_DOCK_OPEN => Some(ShellAction::DockOpen),
+        ACTION_DOCK_TOGGLE_PIN => Some(ShellAction::DockTogglePin),
+        ACTION_DOCK_RESET => Some(ShellAction::DockReset),
         ACTION_TITLEBAR_TOGGLE_APP => Some(ShellAction::ToggleTitlebarApp),
         ACTION_ALARM_SNOOZE => Some(ShellAction::AlarmSnooze),
         ACTION_ALARM_DISMISS => Some(ShellAction::AlarmDismiss),
@@ -283,10 +291,12 @@ fn titlebar_menu_item(locale: Locale, titlebar: &TitlebarMenuState) -> MenuItem 
     }
 }
 
-/// Context menu for a Dock tile: open the app, or exit Zylunara.
+/// Context menu for a Dock tile: open the app, pin/unpin it
+/// (`pinned` decides which label shows), or exit Zylunara.
 /// The exit item is here so the Dock alone always offers a way out,
 /// even if the menu bar is hidden in settings.
-pub fn dock_context_menu(locale: Locale, target_label: &str) -> Menu {
+pub fn dock_context_menu(locale: Locale, target_label: &str, pinned: bool) -> Menu {
+    let pin_key = if pinned { "dock.unpin" } else { "dock.pin" };
     Menu::new(
         target_label,
         vec![
@@ -294,6 +304,8 @@ pub fn dock_context_menu(locale: Locale, target_label: &str) -> Menu {
                 ACTION_DOCK_OPEN,
                 format!("{} {}", t(locale, "dock.open"), target_label),
             ),
+            MenuItem::action(ACTION_DOCK_TOGGLE_PIN, t(locale, pin_key)),
+            MenuItem::action(ACTION_DOCK_RESET, t(locale, "dock.reset")),
             MenuItem::separator(),
             MenuItem::action(ACTION_EXIT, t(locale, "menu.exit")),
         ],
@@ -487,17 +499,45 @@ mod tests {
     }
 
     #[test]
-    fn dock_context_menu_opens_and_exits() {
-        let menu = dock_context_menu(Locale::Id, "Kalkulator");
+    fn dock_context_menu_opens_pins_and_exits() {
+        // Pinned tile: offers unpin.
+        let menu = dock_context_menu(Locale::Id, "Kalkulator", true);
         let ids: Vec<&str> = menu
             .enabled_actions()
             .iter()
             .map(|item| item.id.as_str())
             .collect();
-        assert_eq!(ids, [ACTION_DOCK_OPEN, ACTION_EXIT]);
+        assert_eq!(
+            ids,
+            [
+                ACTION_DOCK_OPEN,
+                ACTION_DOCK_TOGGLE_PIN,
+                ACTION_DOCK_RESET,
+                ACTION_EXIT
+            ]
+        );
         assert_eq!(menu.items[0].label, "Buka Kalkulator");
-        let menu_en = dock_context_menu(Locale::En, "Calculator");
+        assert_eq!(menu.items[1].label, "Lepas dari Dock");
+        assert_eq!(menu.items[2].label, "Atur ulang isi Dock");
+        assert!(menu.items[3].is_separator());
+        // Unpinned tile: offers pin, in English too.
+        let menu_en = dock_context_menu(Locale::En, "Calculator", false);
         assert_eq!(menu_en.items[0].label, "Open Calculator");
+        assert_eq!(menu_en.items[1].label, "Pin to Dock");
+        let menu_id = dock_context_menu(Locale::Id, "Discord", false);
+        assert_eq!(menu_id.items[1].label, "Sematkan ke Dock");
+        let menu_en = dock_context_menu(Locale::En, "Discord", true);
+        assert_eq!(menu_en.items[1].label, "Unpin from Dock");
+        assert_eq!(
+            action_for_id(ACTION_DOCK_TOGGLE_PIN),
+            Some(ShellAction::DockTogglePin)
+        );
+        assert_eq!(
+            action_for_id(ACTION_DOCK_RESET),
+            Some(ShellAction::DockReset)
+        );
+        let menu_en = dock_context_menu(Locale::En, "Discord", false);
+        assert_eq!(menu_en.items[2].label, "Reset Dock contents");
     }
 
     #[test]
@@ -523,7 +563,7 @@ mod tests {
 
     #[test]
     fn panel_opens_up_from_dock() {
-        let menu = dock_context_menu(Locale::Id, "Berkas");
+        let menu = dock_context_menu(Locale::Id, "Berkas", true);
         let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
         let layout = PanelLayout::layout(&menu, 220.0, 960.0, 950.0, true, screen);
         assert_eq!(layout.rect.bottom(), 950.0);

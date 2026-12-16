@@ -10,6 +10,56 @@ All notable Zylunara changes are recorded here, following
 [Semantic Versioning](https://semver.org/). Indonesian first, English after,
 in every entry.
 
+## [0.19.0] - 2026-12-17
+
+### Bahasa Indonesia
+- Rombak visual Dock + menu bar setelah tes Windows pertama
+  (0.18.0 dinilai terlalu polos): Dock ramping (pill 76px)
+  ikon-saja tanpa label permanen, nama aplikasi jadi tooltip
+  saat hover, titik indikator tepat di bawah ikon yang jalan,
+  separator setelah Berkas, kaca gelap transparan border tipis,
+  magnifikasi tumbuh ke atas.
+- Isi Dock tidak lagi hanya 4 tile bawaan: pertama kali jalan,
+  aplikasi nyata yang terdeteksi dari katalog Start Menu
+  (browser, editor, Discord, Steam, dll.) dipilih otomatis
+  dengan ikon asli hasil ekstraksi target shortcut (tanpa panah
+  shortcut), aplikasi bawaan Zylunara tetap ada sebagai
+  fallback. Hasil pilihan tersimpan sebagai `dock_pins` di
+  settings.toml; klik kanan tile bisa melepas pin, dan refresh
+  indeks tidak mengacak ulang Dock.
+- Menu bar tipis 30px tanpa tombol ✕ (keluar lewat menu
+  Zylunara / menu konteks Dock / Esc), kaca lebih tembus
+  pandang di renderer GPU maupun fallback CPU, hormati
+  reduce-transparency dan glass_opacity.
+- Jujur: tampilan baru ini belum terverifikasi di Windows
+  sampai Mason mengetes artifact CI 0.19.0; pill Dock tetap
+  tanpa acrylic DWM (translusen dari alpha kaca), fallback CPU
+  tembus pandang tanpa blur backdrop asli.
+
+### English
+- Visual overhaul of the Dock + menu bar after the first
+  Windows test (0.18.0 looked too plain): slim Dock (76px
+  pill), icons only with no permanent labels, app name as a
+  hover tooltip, running dot right under the icon, separator
+  after Files, transparent dark glass with a thin border,
+  magnification growing upward.
+- Dock contents are no longer just 4 built-in tiles: on first
+  run, real apps detected from the Start Menu catalog
+  (browser, editor, Discord, Steam, etc.) are auto-selected
+  with real icons extracted from the shortcut target (no
+  shortcut arrow), Zylunara built-ins remain as fallback. The
+  selection persists as `dock_pins` in settings.toml;
+  right-click a tile to unpin, and index refreshes never
+  reshuffle the Dock.
+- Slim 30px menu bar with no ✕ button (quit via the Zylunara
+  menu / Dock context menu / Esc), more translucent glass on
+  both the GPU renderer and CPU fallback, honoring
+  reduce-transparency and glass_opacity.
+- Honest limits: this look is unverified on Windows until
+  Mason tests the 0.19.0 CI artifact; the Dock pill still has
+  no DWM acrylic (translucency comes from glass alpha), and
+  the CPU fallback is see-through without real backdrop blur.
+
 ## [0.18.0] - 2026-12-17
 
 ### Bahasa Indonesia

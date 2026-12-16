@@ -49,5 +49,10 @@ pub mod update;
 pub use dock::{DockItem, DockItemKind, DockPosition};
 pub use geometry::Rect;
 pub use i18n::Locale;
+pub use launch::{
+    entry_from_candidate, entry_from_pin_id, is_entry_process, running_flags_entries,
+    select_default_dock, title_matches_any_entry, DockCandidate, DockEntry, DockLaunch,
+    MAX_DOCK_ITEMS,
+};
 pub use settings::{Appearance, Settings};
 pub use theme::ThemeTokens;

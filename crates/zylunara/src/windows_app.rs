@@ -15,9 +15,10 @@
 //! 0.9.1 with a 2 s polling fallback if hook install fails;
 //! title-bar events only while that opt-in feature is enabled).
 //!
-//! Exit paths (always available): the ✕ button in the bar, "Keluar
-//! dari Zylunara" in the Zylunara menu or any Dock context menu, or
-//! Esc while a surface has focus and no menu is open. Right-click on
+//! Exit paths (always available): "Keluar dari Zylunara" in the
+//! Zylunara menu or any Dock context menu, or Esc while a surface
+//! has focus and no menu is open (0.19.0 removed the bar ✕).
+//! Right-click on
 //! the bar opens the Zylunara menu (it no longer exits directly, as
 //! it did in 2a); right-click on a Dock tile opens its context menu;
 //! right-click on empty Dock opens the Zylunara menu above the Dock.
@@ -77,7 +78,10 @@ use windows_sys::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows_sys::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Pipes::{
@@ -147,24 +151,25 @@ use zylunara_core::control::{
 };
 use zylunara_core::control_panel::{ControlHit, ControlPanelLayout, ControlTab};
 use zylunara_core::dock::{
-    auto_hide_offset, choose_active_monitor, dock_placement_position, dock_window_metrics,
-    DockPosition, DockWindowMetrics, MonitorGeometry,
+    auto_hide_offset, choose_active_monitor, dock_placement_position,
+    dock_window_metrics_with_separator, DockPosition, DockWindowMetrics, MonitorGeometry,
 };
 use zylunara_core::geometry::Rect;
 use zylunara_core::hotkey::Hotkey;
 use zylunara_core::i18n;
 use zylunara_core::launch::{
-    is_target_process, running_flags, title_matches_any_target, RunningRefreshGate, RunningWindow,
-    DEFAULT_TARGETS,
+    entry_from_pin_id, is_entry_process, running_flags_entries, select_default_dock,
+    title_matches_any_entry, DockCandidate, DockEntry, DockLaunch, RunningRefreshGate,
+    RunningWindow, DEFAULT_TARGETS, MAX_DOCK_ITEMS,
 };
 use zylunara_core::menu::{Menu, MenuItem};
 use zylunara_core::notifications::{
     CaptureState, NotificationCenter, NotificationItem, NotificationSource,
 };
 use zylunara_core::render::{
-    clamp_dt, decide_blur, decide_frame_request, decide_pacing, decide_renderer, ActiveRenderer,
-    BlurPreference, FallbackAction, FrameRequest, GpuFallbackGate, PacingMode, PresentErrorKind,
-    RendererPreference, SurfaceKind,
+    clamp_dt, decide_blur_detailed, decide_frame_request, decide_pacing, decide_renderer,
+    ActiveRenderer, BlurPreference, FallbackAction, FrameRequest, GpuFallbackGate, PacingMode,
+    PresentErrorKind, RendererPreference, SurfaceKind,
 };
 use zylunara_core::search::{EntryKind, SearchEntry, UsageStats};
 use zylunara_core::search_session::{
@@ -298,6 +303,10 @@ enum SearchLaunch {
 struct CatalogEntry {
     entry: SearchEntry,
     launch: SearchLaunch,
+    /// Resolved .lnk target (indexer thread, IShellLinkW GetPath),
+    /// for Dock icons / running-process matching. `None` for
+    /// non-shortcut entries and when resolution failed.
+    target_path: Option<String>,
 }
 
 struct SearchState {
@@ -403,6 +412,15 @@ struct AppState {
     bar_rect: Rect,
     appbar_registered: bool,
     dock_metrics: DockWindowMetrics,
+    /// Dock contents (0.19.0): pinned built-ins + real apps,
+    /// persisted as ids in `settings.dock_pins`.
+    dock_items: Vec<DockEntry>,
+    /// Tile under the pointer (tooltip), if any.
+    dock_hover_index: Option<usize>,
+    /// True once the first full catalog auto-selected the Dock
+    /// (only when `settings.dock_pins` was `None`); later catalog
+    /// refreshes never reshuffle the Dock.
+    dock_auto_selected: bool,
     /// Pointer x over the Dock (logical, window-relative), if present.
     dock_hover_x: Option<f32>,
     bar_hover: Option<BarZoneKind>,
@@ -500,6 +518,221 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn hwnd(raw: isize) -> HWND {
     raw as HWND
+}
+
+// ---------------------------------------------------------------------------
+// Dock contents (0.19.0): real pinned apps, icon-only pill.
+// ---------------------------------------------------------------------------
+
+/// The four built-in tiles, used before the first catalog lands
+/// and whenever persisted pins resolve to nothing.
+fn default_dock_items(locale: Locale) -> Vec<DockEntry> {
+    DEFAULT_TARGETS
+        .iter()
+        .map(|target| DockEntry::from_target(target, locale))
+        .collect()
+}
+
+/// Dock contents from settings pins. With persisted pins,
+/// built-ins and `app.lnk:` paths resolve (enriched from
+/// `candidates` when the catalog is known); unknown ids are
+/// dropped, the result is truncated to `MAX_DOCK_ITEMS`, and an
+/// empty result falls back to the built-ins so the Dock is never
+/// blank. Without pins the built-ins show until a catalog
+/// auto-selects real apps.
+fn dock_items_from_settings(settings: &Settings, candidates: &[DockCandidate]) -> Vec<DockEntry> {
+    match &settings.dock_pins {
+        Some(ids) => {
+            let mut items: Vec<DockEntry> = ids
+                .iter()
+                .filter_map(|id| entry_from_pin_id(id, settings.locale, candidates))
+                .collect();
+            items.truncate(MAX_DOCK_ITEMS);
+            if items.is_empty() {
+                default_dock_items(settings.locale)
+            } else {
+                items
+            }
+        }
+        None => default_dock_items(settings.locale),
+    }
+}
+
+/// Startup Dock contents: pins resolve without a catalog.
+fn initial_dock_items(settings: &Settings) -> Vec<DockEntry> {
+    dock_items_from_settings(settings, &[])
+}
+
+/// Installed-app candidates for Dock auto-selection, derived from
+/// the current catalog: Start Menu shortcuts (`app.lnk:`) with
+/// their resolved targets and search usage. Shared by the
+/// catalog-ready handler and Dock reset, so a reset re-selects
+/// from exactly what the last catalog offered.
+fn dock_candidates(state: &AppState) -> Vec<DockCandidate> {
+    state
+        .catalog
+        .iter()
+        .filter(|c| c.entry.kind == EntryKind::App && c.entry.id.starts_with("app.lnk:"))
+        .filter_map(|c| match &c.launch {
+            SearchLaunch::Shell(path) => Some(DockCandidate {
+                id: c.entry.id.clone(),
+                title: c.entry.title.clone(),
+                launch_path: path.clone(),
+                target_path: c.target_path.clone(),
+                usage_count: state.search_usage.count(&c.entry.id),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Effective Dock icon base size: the configured size, lowered
+/// (never below 24) so the whole Dock — count, spacing,
+/// separator, padding, and full magnification, i.e. exactly
+/// `DockWindowMetrics::width` — fits the work area along its
+/// axis with 16px to spare (bottom: `work_area.width - 16`;
+/// vertical: `work_area.height - 16`). The metrics width is
+/// monotonic in the base size, so the largest fitting base is
+/// found by bisection against core's own metrics instead of
+/// re-deriving the magnification sum here. An unknown work area
+/// (0 along the axis) keeps the configured size as-is; a work
+/// area too small even for 24px icons keeps 24 (the floor).
+fn effective_dock_base(
+    count: usize,
+    configured: f32,
+    magnification: bool,
+    position: DockPosition,
+    work_area: Rect,
+) -> f32 {
+    let axis_len = if position.is_vertical() {
+        work_area.height
+    } else {
+        work_area.width
+    };
+    if axis_len <= 0.0 || axis_len.is_nan() || !configured.is_finite() {
+        return configured;
+    }
+    let limit = axis_len - 16.0;
+    let separator_after = if count > 1 { Some(0) } else { None };
+    let fits = |base: f32| {
+        dock_window_metrics_with_separator(
+            count.max(1),
+            base,
+            base * 1.375,
+            8.0,
+            magnification,
+            separator_after,
+        )
+        .width
+            <= limit
+    };
+    if fits(configured) {
+        return configured;
+    }
+    let (mut lo, mut hi) = (24.0f32, configured);
+    if hi <= lo || !fits(lo) {
+        return lo.min(configured.max(24.0));
+    }
+    // Invariant: fits(lo), !fits(hi). ~24 halvings pin the base
+    // to well under a hundredth of a pixel.
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Recompute Dock window metrics from the current items/settings
+/// (separator after the first tile, whatever it is), with the
+/// icon base clamped to the current work area. Also keeps the
+/// running-flags vector and hover index in range.
+fn recompute_dock_metrics(state: &mut AppState) {
+    let base = effective_dock_base(
+        state.dock_items.len(),
+        state.settings.dock_icon_size as f32,
+        state.settings.dock_magnification,
+        state.settings.dock_position,
+        state.work_area,
+    );
+    state.dock_metrics = dock_window_metrics_with_separator(
+        state.dock_items.len().max(1),
+        base,
+        base * 1.375,
+        8.0,
+        state.settings.dock_magnification,
+        if state.dock_items.len() > 1 {
+            Some(0)
+        } else {
+            None
+        },
+    );
+    if state.running.len() != state.dock_items.len() {
+        state.running = vec![false; state.dock_items.len()];
+    }
+    if state
+        .dock_hover_index
+        .is_some_and(|index| index >= state.dock_items.len())
+    {
+        state.dock_hover_index = None;
+    }
+}
+
+/// Persist `settings.dock_pins` (merge-on-write, only that field).
+/// A failure — settings not writable, no settings path, or the
+/// write itself — is logged once per failure, never silent; the
+/// in-memory Dock still changes for this session either way.
+fn persist_dock_pins() {
+    let snapshot = STATE.with(|cell| {
+        cell.borrow().as_ref().map(|state| {
+            (
+                state.settings.clone(),
+                state.settings_path.clone(),
+                state.settings_writable,
+            )
+        })
+    });
+    match snapshot {
+        Some((settings, Some(path), true)) => {
+            if !save_settings_fields(&settings, &path, &["dock_pins"]) {
+                eprintln!(
+                    "Zylunara: pin Dock tidak tersimpan ke {}; perubahan hanya berlaku sesi ini",
+                    path.display()
+                );
+            }
+        }
+        Some((_, _, false)) => {
+            eprintln!(
+                "Zylunara: settings.toml tidak bisa ditulis; pin Dock hanya berlaku sesi ini"
+            );
+        }
+        Some((_, None, true)) => {
+            eprintln!("Zylunara: jalur settings.toml tidak diketahui; pin Dock tidak tersimpan");
+        }
+        None => {
+            eprintln!("Zylunara: state shell belum siap; pin Dock tidak tersimpan");
+        }
+    }
+}
+
+/// After `dock_items` changed inside a STATE borrow: drop any
+/// stale hover (indices/axis no longer describe the tiles),
+/// recompute metrics, reposition, redraw, and refresh running
+/// indicators.
+fn dock_items_changed() {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.dock_hover_index = None;
+            state.dock_hover_x = None;
+            recompute_dock_metrics(state);
+        }
+    });
+    place_windows();
+    let _ = draw_dock();
+    refresh_running();
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +1120,28 @@ fn apply_acrylic(window: isize, kind: SurfaceKind) {
     )
     .map(|v| v != 0)
     .unwrap_or(true);
-    let enable = gpu_active() && decide_blur(blur, kind, true, reduce, win_transparency);
+    let decision = decide_blur_detailed(blur, kind, gpu_active(), reduce, win_transparency);
+    let enable = decision.acrylic;
+    // One-time diagnostic per surface kind (bar/Dock): which
+    // renderer is live and whether acrylic actually turned on,
+    // with the core reason — so a flat-looking bar/Dock on a
+    // user's machine is explainable from the log alone.
+    if matches!(kind, SurfaceKind::Bar | SurfaceKind::Dock) {
+        thread_local! {
+            static ACRYLIC_LOGGED: RefCell<HashSet<&'static str>> =
+                RefCell::new(HashSet::new());
+        }
+        let first = ACRYLIC_LOGGED.with(|cell| cell.borrow_mut().insert(kind.as_str()));
+        if first {
+            eprintln!(
+                "Zylunara: renderer {}, acrylic {}: {} ({})",
+                if gpu_active() { "GPU" } else { "CPU" },
+                kind.as_str(),
+                if enable { "nyala" } else { "mati" },
+                decision.reason.as_str()
+            );
+        }
+    }
     // SAFETY: window is one of our live surfaces.
     let ok = unsafe { zylunara_render::set_acrylic(window, enable, dark) };
     ACRYLIC_WINDOWS.with(|cell| {
@@ -1177,6 +1431,21 @@ struct Canvas {
     /// Alpha-fixup snapshot scratch (capacity retained).
     scratch: Vec<u32>,
     wide_scratch: Vec<u16>,
+    /// Glass alpha thinning coefficient for the CPU path
+    /// (0.19.0): 0.78 for the bar, 0.35 for panels so their
+    /// text stays readable, 0 for the Dock pill (its fill alpha
+    /// is pre-thinned in `draw_dock`, identically on GPU/CPU).
+    /// Applied as `alpha * (1 - coeff * blur_intensity)` only
+    /// when the backdrop preference is not `None` and
+    /// reduce-transparency is off (otherwise alpha is untouched).
+    glass_thin_coeff: f32,
+    glass_blur_intensity: f32,
+    glass_reduce_transparency: bool,
+    /// Backdrop preference snapshot: `false` only for
+    /// `BlurPreference::None` (user turned backdrop off — CPU
+    /// glass then keeps its full alpha, matching GPU acrylic
+    /// being off).
+    glass_backdrop_enabled: bool,
 }
 
 impl Canvas {
@@ -1190,6 +1459,25 @@ impl Canvas {
     }
 
     fn new_inner(logical_width: f32, logical_height: f32, scale: f32, gpu: bool) -> Option<Canvas> {
+        // Glass thinning inputs, snapshot once per canvas.
+        // try_borrow: draw calls hold a shared STATE borrow, and
+        // a hypothetical mutable borrow must degrade to defaults
+        // rather than panic.
+        let (glass_blur_intensity, glass_reduce_transparency, glass_backdrop_enabled) =
+            STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|borrowed| {
+                        borrowed.as_ref().map(|state| {
+                            (
+                                state.settings.blur_intensity.clamp(0.0, 1.0),
+                                state.settings.reduce_transparency,
+                                state.settings.blur != BlurPreference::None,
+                            )
+                        })
+                    })
+                    .unwrap_or((0.7, false, true))
+            });
         if gpu {
             let mut scene = SCENE_POOL.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
             if scene.is_empty() {
@@ -1214,6 +1502,10 @@ impl Canvas {
                 cur_scale: 1.0,
                 scratch: Vec::new(),
                 wide_scratch: Vec::new(),
+                glass_thin_coeff: 0.35,
+                glass_blur_intensity,
+                glass_reduce_transparency,
+                glass_backdrop_enabled,
             });
         }
         let width = (logical_width * scale).round().max(1.0) as i32;
@@ -1247,6 +1539,10 @@ impl Canvas {
                 cur_scale: 1.0,
                 scratch: Vec::new(),
                 wide_scratch: Vec::new(),
+                glass_thin_coeff: 0.35,
+                glass_blur_intensity,
+                glass_reduce_transparency,
+                glass_backdrop_enabled,
             });
         }
         // SAFETY: standard DIB-section creation; every handle checked,
@@ -1306,6 +1602,10 @@ impl Canvas {
                 cur_scale: 1.0,
                 scratch: Vec::new(),
                 wide_scratch: Vec::new(),
+                glass_thin_coeff: 0.35,
+                glass_blur_intensity,
+                glass_reduce_transparency,
+                glass_backdrop_enabled,
             })
         }
     }
@@ -1350,9 +1650,19 @@ impl Canvas {
         self.fill_rounded_inner(rect, radius, color, false);
     }
 
-    /// Glass-body fill: thinned on GPU when acrylic is behind.
+    /// Glass-body fill: thinned on GPU when acrylic is behind
+    /// (glass_scale at present), thinned in `fill_rounded_inner`
+    /// on the CPU path so the fallback is translucent too.
     fn fill_rounded_glass(&mut self, rect: Rect, radius: f32, color: Color) {
         self.fill_rounded_inner(rect, radius, color, true);
+    }
+
+    /// The bar thins glass harder (0.78) than panels (the 0.35
+    /// default); the Dock passes 0 because `draw_dock` pre-thins
+    /// its pill alpha for both renderers. Call before drawing
+    /// glass.
+    fn set_glass_thin_coeff(&mut self, coeff: f32) {
+        self.glass_thin_coeff = coeff;
     }
 
     fn fill_rounded_inner(&mut self, rect: Rect, radius: f32, color: Color, glass: bool) {
@@ -1375,6 +1685,24 @@ impl Canvas {
         }
         let rect = self.transform_rect(rect);
         let radius = radius * self.cur_scale;
+        // CPU glass thinning (0.19.0): no acrylic backdrop here,
+        // so lighten the tint itself — effective alpha is the
+        // fill alpha (already capped by the user's glass_opacity
+        // via theme tokens) times (1 - coeff * blur_intensity).
+        // Only when the user left the backdrop on: backdrop
+        // `None` or reduce-transparency keeps the full alpha,
+        // matching the GPU path where acrylic is then off.
+        let color = if glass && !self.glass_reduce_transparency && self.glass_backdrop_enabled {
+            let scale = 1.0 - self.glass_thin_coeff * self.glass_blur_intensity;
+            Color::rgba(
+                color.r,
+                color.g,
+                color.b,
+                (color.a as f32 * scale).round().clamp(0.0, 255.0) as u8,
+            )
+        } else {
+            color
+        };
         let a = color.a as u32;
         let premul = (a << 24)
             | (((color.r as u32 * a) / 255) << 16)
@@ -1459,27 +1787,6 @@ impl Canvas {
             ),
             (radius - 1.0).max(0.0),
             tokens.glass_fill,
-        );
-    }
-
-    /// Static text (glyphs/labels): borrowed on the GPU path, no
-    /// per-frame String allocation.
-    fn draw_text_static(
-        &mut self,
-        text: &'static str,
-        rect: Rect,
-        size: f32,
-        bold: bool,
-        color: Color,
-        align_center: bool,
-    ) {
-        self.draw_text_cow(
-            std::borrow::Cow::Borrowed(text),
-            rect,
-            size,
-            bold,
-            color,
-            align_center,
         );
     }
 
@@ -1690,8 +1997,24 @@ impl Canvas {
                 let borrowed = cell.borrow();
                 match borrowed.as_ref() {
                     Some(state) => {
-                        let glass = if acrylic {
-                            1.0 - 0.55 * state.settings.blur_intensity.clamp(0.0, 1.0)
+                        // 0.19.0: bar glass thins hard over
+                        // acrylic (0.78) so the backdrop shows;
+                        // panels thin gently (0.35) for text
+                        // legibility. The Dock never gets acrylic
+                        // and its pill alpha is pre-thinned in
+                        // draw_dock, so its coeff is 0 — thinning
+                        // here too would double-apply. Reduce-
+                        // transparency never thins (acrylic is
+                        // vetoed then anyway).
+                        let coeff = if window as isize == state.bar_hwnd {
+                            0.78
+                        } else if window as isize == state.dock_hwnd {
+                            0.0
+                        } else {
+                            0.35
+                        };
+                        let glass = if acrylic && !state.settings.reduce_transparency {
+                            1.0 - coeff * state.settings.blur_intensity.clamp(0.0, 1.0)
                         } else {
                             1.0
                         };
@@ -2135,27 +2458,62 @@ fn hicon_to_image(icon: HICON) -> Option<std::sync::Arc<zylunara_render::ImageDa
     }
 }
 
-/// Dock tile icon: real app icon when extractable.
+/// Dock tile icon: real app icon when extractable. The resolved
+/// target exe wins over the .lnk (sharper, correct icon);
+/// built-ins keep their command icons, except Berkas which uses
+/// the real Explorer icon (zylunara-files has no good icon yet).
 fn dock_icon(
-    target: &zylunara_core::launch::LaunchTarget,
+    entry: &DockEntry,
     logical_size: f32,
     scale: f32,
 ) -> Option<std::sync::Arc<zylunara_render::ImageData>> {
-    let path = match target.id {
-        "app.explorer" => files_exe_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| resolve_builtin_command(target.command)),
-        "app.settings" => windows_dir()
-            .map(|dir| {
-                dir.join("ImmersiveControlPanel")
-                    .join("SystemSettings.exe")
+    let mut candidates: Vec<String> = Vec::new();
+    if entry.id == "app.explorer" {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            candidates.push(
+                PathBuf::from(root)
+                    .join("explorer.exe")
                     .to_string_lossy()
-                    .into_owned()
-            })
-            .unwrap_or_default(),
-        _ => resolve_builtin_command(target.command),
-    };
-    icon_for_path(&path, logical_size, scale)
+                    .into_owned(),
+            );
+        }
+        if let Some(dir) = windows_dir() {
+            candidates.push(dir.join("explorer.exe").to_string_lossy().into_owned());
+        }
+        candidates.push("explorer.exe".to_string());
+    }
+    if let Some(target) = &entry.target_path {
+        candidates.push(target.clone());
+    }
+    if let Some(icon) = &entry.icon_path {
+        candidates.push(icon.clone());
+    }
+    match entry.id.as_str() {
+        "app.settings" => {
+            if let Some(dir) = windows_dir() {
+                candidates.push(
+                    dir.join("ImmersiveControlPanel")
+                        .join("SystemSettings.exe")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        "app.notepad" => candidates.push(resolve_builtin_command("notepad.exe")),
+        "app.calculator" => candidates.push(resolve_builtin_command("calc.exe")),
+        _ => {}
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for path in &candidates {
+        if path.is_empty() || seen.contains(&path.as_str()) {
+            continue;
+        }
+        seen.push(path.as_str());
+        if let Some(icon) = icon_for_path(path, logical_size, scale) {
+            return Some(icon);
+        }
+    }
+    None
 }
 
 const MENU_KEYS: [&str; 5] = [
@@ -2240,6 +2598,7 @@ fn draw_bar() -> bool {
         let Some(mut canvas) = Canvas::new(width, BAR_HEIGHT, state.scale) else {
             return false;
         };
+        canvas.set_glass_thin_coeff(0.78);
         canvas.fill_rounded_glass(
             Rect::new(0.0, 0.0, width, BAR_HEIGHT),
             0.0,
@@ -2265,23 +2624,17 @@ fn draw_bar() -> bool {
                         | BarZoneKind::Search
                         | BarZoneKind::Control
                         | BarZoneKind::Clock
-                        | BarZoneKind::Exit
                 )
             {
-                let highlight = if zone.kind == BarZoneKind::Exit {
-                    Color::rgba(220, 60, 60, 90)
-                } else {
-                    tokens.foreground.with_alpha(0.14)
-                };
                 canvas.fill_rounded(
                     Rect::new(
                         zone.rect.x - 6.0,
-                        4.0,
+                        3.0,
                         zone.rect.width + 12.0,
-                        BAR_HEIGHT - 8.0,
+                        BAR_HEIGHT - 6.0,
                     ),
                     6.0,
-                    highlight,
+                    tokens.foreground.with_alpha(0.14),
                 );
             }
             match zone.kind {
@@ -2343,9 +2696,6 @@ fn draw_bar() -> bool {
                     tokens.foreground,
                     false,
                 ),
-                BarZoneKind::Exit => {
-                    canvas.draw_text_static("✕", zone.rect, 13.0, true, tokens.foreground, true)
-                }
             }
         }
         canvas.present(hwnd(state.bar_hwnd), state.bar_rect.x, state.bar_rect.y)
@@ -2355,16 +2705,15 @@ fn draw_bar() -> bool {
 /// Dock slots as currently displayed (animated magnification), used
 /// for both drawing and hit-testing so clicks match what is seen.
 fn current_dock_slots(state: &AppState) -> Vec<zylunara_core::dock::DockSlot> {
+    let count = state.dock_items.len();
     if state.settings.dock_magnification {
         state.dock_metrics.slots_animated(
-            DEFAULT_TARGETS.len(),
+            count,
             Some(state.dock_cursor_spring.value),
             state.dock_strength_spring.value,
         )
     } else {
-        state
-            .dock_metrics
-            .slots_animated(DEFAULT_TARGETS.len(), None, 0.0)
+        state.dock_metrics.slots_animated(count, None, 0.0)
     }
 }
 
@@ -2381,53 +2730,94 @@ fn draw_dock() -> bool {
         let Some(mut canvas) = Canvas::new(window_w, window_h, state.scale) else {
             return false;
         };
-        canvas.glass_panel(
-            Rect::new(0.0, 0.0, window_w, window_h),
-            tokens.corner_radius + 6.0,
-            tokens,
+        // The Dock never gets acrylic (either renderer), so the
+        // pill alpha is thinned here, once, identically for GPU
+        // and CPU: dock_fill alpha * (1 - 0.45 * blur_intensity)
+        // — ~151 -> ~103 at the defaults. CPU glass thinning is
+        // disabled for this canvas (coeff 0) so it cannot
+        // double-apply. Backdrop `None` or reduce-transparency
+        // keeps the full alpha on both paths.
+        canvas.set_glass_thin_coeff(0.0);
+        let dock_fill =
+            if !state.settings.reduce_transparency && state.settings.blur != BlurPreference::None {
+                let scale = 1.0 - 0.45 * state.settings.blur_intensity.clamp(0.0, 1.0);
+                Color::rgba(
+                    tokens.dock_fill.r,
+                    tokens.dock_fill.g,
+                    tokens.dock_fill.b,
+                    (tokens.dock_fill.a as f32 * scale)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                )
+            } else {
+                tokens.dock_fill
+            };
+        // Icon-only pill (0.19.0): the window also carries a
+        // transparent tooltip strip; only the pill is glass.
+        // Border ring first, glass fill inset by 1px. Both carry
+        // alpha > 0 across the pill, so on the CPU layered path
+        // the 4px auto-hide reveal strip still receives the
+        // mouse (per-pixel alpha hit-testing).
+        let pill = metrics.pill_rect(position);
+        canvas.fill_rounded(pill, 22.0, tokens.dock_border);
+        canvas.fill_rounded_glass(
+            Rect::new(
+                pill.x + 1.0,
+                pill.y + 1.0,
+                pill.width - 2.0,
+                pill.height - 2.0,
+            ),
+            21.0,
+            dock_fill,
         );
 
-        // Transform-only magnification (Phase 9.1): tile content
-        // is recorded once at max size (downscale-only, crisp at
-        // full magnification); per frame only layer offset/scale
-        // change. Label/dot/badge are unscaled layers. The CPU
-        // path applies the same transforms at record time, so
-        // geometry is identical on both paths.
+        // Transform-only magnification: tile content is recorded
+        // once at max size (downscale-only, crisp at full
+        // magnification); per frame only layer offset/scale
+        // change. Indicator/badge/tooltip are unscaled layers.
+        // The CPU path applies the same transforms at record
+        // time, so geometry is identical on both paths.
         let mut slots = DOCK_SLOTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
         if state.settings.dock_magnification {
             metrics.slots_animated_into(
-                DEFAULT_TARGETS.len(),
+                state.dock_items.len(),
                 Some(state.dock_cursor_spring.value),
                 state.dock_strength_spring.value,
                 &mut slots,
             );
         } else {
-            metrics.slots_animated_into(DEFAULT_TARGETS.len(), None, 0.0, &mut slots);
+            metrics.slots_animated_into(state.dock_items.len(), None, 0.0, &mut slots);
+        }
+        // Separator after the first tile.
+        if let Some(separator) = metrics.separator_rect(&slots, position) {
+            canvas.fill_rounded(
+                separator,
+                separator.width.min(separator.height) / 2.0,
+                Color::rgba(
+                    tokens.foreground.r,
+                    tokens.foreground.g,
+                    tokens.foreground.b,
+                    48,
+                ),
+            );
         }
         let raster = metrics.max_size;
         let pad = 2.0;
-        for (slot, target) in slots.iter().zip(DEFAULT_TARGETS.iter()) {
-            let (ox, oy, scale) = if position == DockPosition::Bottom {
-                metrics.tile_layer_transform(slot, raster, pad)
-            } else {
-                let tile = metrics.tile_rect_position(slot, position);
-                let scale = slot.size / raster;
-                (tile.x - pad * scale, tile.y - pad * scale, scale)
-            };
-            canvas.begin_layer(raster + pad * 2.0, raster + pad * 2.0, ox, oy, scale);
-            canvas.fill_rounded(
-                Rect::new(pad, pad, raster, raster),
-                raster * 0.24,
-                target.tile_color,
+        for (slot, entry) in slots.iter().zip(state.dock_items.iter()) {
+            let tile = metrics.tile_rect_position(slot, position);
+            let scale = slot.size / raster;
+            canvas.begin_layer(
+                raster + pad * 2.0,
+                raster + pad * 2.0,
+                tile.x - pad * scale,
+                tile.y - pad * scale,
+                scale,
             );
-            let glyph_color = if target.tile_color.luminance() > 0.45 {
-                Color::rgba(24, 24, 28, 255)
-            } else {
-                Color::rgba(255, 255, 255, 255)
-            };
-            match dock_icon(target, raster, state.scale) {
+            match dock_icon(entry, raster, state.scale) {
+                // Real icon, full-bleed (2% inset only), no tile
+                // color behind it.
                 Some(icon) => {
-                    let inset = raster * 0.08;
+                    let inset = raster * 0.02;
                     canvas.draw_image(
                         &icon,
                         Rect::new(
@@ -2438,75 +2828,153 @@ fn draw_dock() -> bool {
                         ),
                     );
                 }
-                None => canvas.draw_text_static(
-                    target.glyph,
-                    Rect::new(pad, pad, raster, raster),
-                    raster * 0.36,
-                    true,
-                    glyph_color,
-                    true,
+                // Fallback only: colored tile + glyph.
+                None => {
+                    canvas.fill_rounded(
+                        Rect::new(pad, pad, raster, raster),
+                        raster * 0.24,
+                        entry.tile_color,
+                    );
+                    let glyph_color = if entry.tile_color.luminance() > 0.45 {
+                        Color::rgba(24, 24, 28, 255)
+                    } else {
+                        Color::rgba(255, 255, 255, 255)
+                    };
+                    canvas.draw_text(
+                        &entry.glyph,
+                        Rect::new(pad, pad, raster, raster),
+                        raster * 0.36,
+                        true,
+                        glyph_color,
+                        true,
+                    );
+                }
+            }
+        }
+        // Running dots under/beside each tile (unscaled layer so
+        // the 5px dot never magnifies).
+        for (index, slot) in slots.iter().enumerate() {
+            if !state.running.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            // indicator_offset is the dot's top-left corner.
+            let (dot_x, dot_y) = metrics.indicator_offset(slot, position);
+            canvas.begin_layer(5.0, 5.0, dot_x, dot_y, 1.0);
+            canvas.fill_rounded(
+                Rect::new(0.0, 0.0, 5.0, 5.0),
+                2.5,
+                Color::rgba(
+                    tokens.foreground.r,
+                    tokens.foreground.g,
+                    tokens.foreground.b,
+                    220,
                 ),
-            }
-        }
-        for (index, (slot, target)) in slots.iter().zip(DEFAULT_TARGETS.iter()).enumerate() {
-            let (lx, ly) = metrics.label_layer_offset_position(slot, position);
-            canvas.begin_layer(80.0, metrics.label_height + 7.0, lx, ly, 1.0);
-            canvas.draw_text_cow(
-                target.label(state.settings.locale),
-                Rect::new(0.0, 0.0, 80.0, metrics.label_height),
-                11.0,
-                false,
-                tokens.foreground,
-                true,
             );
-            if state.running.get(index).copied().unwrap_or(false) {
-                canvas.fill_rounded(
-                    Rect::new(37.5, metrics.label_height + 2.0, 5.0, 5.0),
-                    2.5,
-                    tokens.accent,
-                );
+        }
+        // Files badge: unscaled layer over the Berkas tile's
+        // corner, wherever it sits in the Dock.
+        if state.files_badge > 0 {
+            if let Some(index) = state
+                .dock_items
+                .iter()
+                .position(|entry| entry.id == "app.explorer")
+            {
+                if let Some(slot) = slots.get(index) {
+                    let tile = metrics.tile_rect_position(slot, position);
+                    canvas.begin_layer(
+                        18.0 + pad * 2.0,
+                        18.0 + pad * 2.0,
+                        tile.right() - 9.0 - pad,
+                        tile.y - 5.0 - pad,
+                        1.0,
+                    );
+                    canvas.fill_rounded(
+                        Rect::new(pad, pad, 18.0, 18.0),
+                        9.0,
+                        Color::rgba(220, 60, 60, 255),
+                    );
+                    let text = if state.files_badge > 9 {
+                        "9+".to_string()
+                    } else {
+                        state.files_badge.to_string()
+                    };
+                    canvas.draw_text(
+                        &text,
+                        Rect::new(pad, pad, 18.0, 18.0),
+                        10.0,
+                        true,
+                        Color::rgba(255, 255, 255, 255),
+                        true,
+                    );
+                }
             }
         }
-        // Files badge: unscaled layer over tile 0's corner.
-        if state.files_badge > 0 {
-            if let Some(slot) = slots.first() {
-                let (bx, by) = if position == DockPosition::Bottom {
-                    metrics.badge_layer_offset(slot, pad)
-                } else {
-                    let tile = metrics.tile_rect_position(slot, position);
-                    (tile.right() - 9.0 - pad, tile.y - 5.0 - pad)
-                };
-                canvas.begin_layer(18.0 + pad * 2.0, 18.0 + pad * 2.0, bx, by, 1.0);
-                canvas.fill_rounded(
-                    Rect::new(pad, pad, 18.0, 18.0),
-                    9.0,
-                    Color::rgba(220, 60, 60, 255),
-                );
-                let text = if state.files_badge > 9 {
-                    "9+".to_string()
-                } else {
-                    state.files_badge.to_string()
-                };
-                canvas.draw_text(
-                    &text,
-                    Rect::new(pad, pad, 18.0, 18.0),
-                    10.0,
-                    true,
-                    Color::rgba(255, 255, 255, 255),
-                    true,
-                );
+        // Hover tooltip last (above everything), always the dark
+        // pill from the mockup in both themes. Suppressed while
+        // any panel/menu/search/control is open.
+        let panel_open =
+            state.panel.is_some() || state.search.is_some() || state.control_ui.is_some();
+        if !panel_open {
+            if let Some(index) = state.dock_hover_index {
+                if let (Some(slot), Some(entry)) = (slots.get(index), state.dock_items.get(index)) {
+                    let text_width = measure_text(&entry.title, 12.0, false, state.scale);
+                    let rect = metrics.tooltip_rect(slot, position, text_width);
+                    canvas.begin_layer(rect.width, rect.height, rect.x, rect.y, 1.0);
+                    canvas.fill_rounded(
+                        Rect::new(0.0, 0.0, rect.width, rect.height),
+                        6.0,
+                        Color::rgba(255, 255, 255, 40),
+                    );
+                    canvas.fill_rounded(
+                        Rect::new(1.0, 1.0, rect.width - 2.0, rect.height - 2.0),
+                        5.0,
+                        Color::rgba(24, 24, 28, 235),
+                    );
+                    canvas.draw_text(
+                        &entry.title,
+                        Rect::new(0.0, 0.0, rect.width, rect.height),
+                        12.0,
+                        false,
+                        Color::rgba(255, 255, 255, 255),
+                        true,
+                    );
+                }
             }
         }
         DOCK_SLOTS.with(|cell| *cell.borrow_mut() = slots);
 
         let placed = dock_placement_position(state.work_area, &metrics, position, 8.0);
+        // Slide by pill thickness (+ margin), not the whole
+        // window: the tooltip strip must not count, or the pill
+        // would vanish entirely instead of leaving its 4px
+        // reveal strip inside the work-area edge.
         let (hide_x, hide_y) = if state.settings.dock_auto_hide {
-            auto_hide_offset(position, window_w, window_h, 8.0, state.dock_hide_progress)
+            auto_hide_offset(
+                position,
+                metrics.pill_thickness,
+                8.0,
+                state.dock_hide_progress,
+            )
         } else {
             (0.0, 0.0)
         };
         canvas.present(hwnd(state.dock_hwnd), placed.x + hide_x, placed.y + hide_y)
     })
+}
+
+/// Redraw the Dock only when a tooltip is (or was) showing, so
+/// opening/closing a panel/search/control hides/restores it
+/// without extra presents at idle.
+fn redraw_dock_for_tooltip() {
+    let hovered = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|state| state.dock_hover_index.is_some())
+            .unwrap_or(false)
+    });
+    if hovered {
+        let _ = draw_dock();
+    }
 }
 
 fn draw_panel() -> bool {
@@ -2743,11 +3211,12 @@ fn panel_menu(state: &AppState, kind: PanelKind) -> Menu {
             &titlebar_menu_state(state),
         ),
         PanelKind::DockContext(index) => {
-            let label = DEFAULT_TARGETS
+            let (label, pinned) = state
+                .dock_items
                 .get(index)
-                .map(|t| t.label(locale))
-                .unwrap_or(std::borrow::Cow::Borrowed("Zylunara"));
-            dock_context_menu(locale, &label)
+                .map(|entry| (entry.title.as_str(), entry.pinned))
+                .unwrap_or(("Zylunara", true));
+            dock_context_menu(locale, label, pinned)
         }
         PanelKind::About => Menu::new(
             i18n::t(locale, "menu.about"),
@@ -2814,27 +3283,28 @@ fn open_panel(kind: PanelKind) {
                     8.0,
                 );
                 let slots = current_dock_slots(state);
+                let pill = state.dock_metrics.pill_rect(state.settings.dock_position);
                 match state.settings.dock_position {
                     DockPosition::Bottom => {
                         let center = slots
                             .get(index)
                             .map(|s| placed.x + s.center)
                             .unwrap_or(placed.center_x());
-                        (center, placed.y - 8.0, true)
+                        (center, placed.y + pill.y - 8.0, true)
                     }
                     DockPosition::Left => {
                         let center_y = slots
                             .get(index)
                             .map(|s| placed.y + s.center)
                             .unwrap_or(placed.y + placed.height / 2.0);
-                        (placed.right() + 8.0, center_y, false)
+                        (placed.x + pill.right() + 8.0, center_y, false)
                     }
                     DockPosition::Right => {
                         let center_y = slots
                             .get(index)
                             .map(|s| placed.y + s.center)
                             .unwrap_or(placed.y + placed.height / 2.0);
-                        (placed.x - 8.0, center_y, false)
+                        (placed.x + pill.x - 8.0, center_y, false)
                     }
                 }
             }
@@ -2845,12 +3315,19 @@ fn open_panel(kind: PanelKind) {
                     state.settings.dock_position,
                     8.0,
                 );
+                let pill = state.dock_metrics.pill_rect(state.settings.dock_position);
                 match state.settings.dock_position {
-                    DockPosition::Bottom => (placed.center_x(), placed.y - 8.0, true),
-                    DockPosition::Left => {
-                        (placed.right() + 8.0, placed.y + placed.height / 2.0, false)
-                    }
-                    DockPosition::Right => (placed.x - 8.0, placed.y + placed.height / 2.0, false),
+                    DockPosition::Bottom => (placed.center_x(), placed.y + pill.y - 8.0, true),
+                    DockPosition::Left => (
+                        placed.x + pill.right() + 8.0,
+                        placed.y + placed.height / 2.0,
+                        false,
+                    ),
+                    DockPosition::Right => (
+                        placed.x + pill.x - 8.0,
+                        placed.y + placed.height / 2.0,
+                        false,
+                    ),
                 }
             }
         };
@@ -2896,6 +3373,7 @@ fn open_panel(kind: PanelKind) {
     }
     draw_panel();
     draw_bar();
+    redraw_dock_for_tooltip();
     // SAFETY: panel window is ours; capture is released in close_panel.
     unsafe {
         ShowWindow(hwnd(panel_hwnd), SW_SHOWNORMAL);
@@ -2924,6 +3402,7 @@ fn close_panel() {
             ShowWindow(hwnd(panel_hwnd), SW_HIDE);
         }
         draw_bar();
+        redraw_dock_for_tooltip();
     }
 }
 
@@ -3306,9 +3785,10 @@ fn ipc_connection(
 
 /// Reload settings.toml after an app's SettingsChanged hint (M5).
 /// Values come from the file through parse+sanitize, never from
-/// the frame. Appearance/locale/menu-bar visibility apply live;
-/// dock geometry and the search hotkey apply on next shell start
-/// (documented in README). Other apps get the hint rebroadcast.
+/// the frame. Appearance/locale/menu-bar visibility apply live,
+/// as do Dock pins and auto-hide; the search hotkey applies on
+/// next shell start (documented in README). Other apps get the
+/// hint rebroadcast.
 fn reload_settings_from_disk(sender_pid: u32) {
     let should = STATE.with(|cell| {
         let mut borrowed = cell.borrow_mut();
@@ -3327,19 +3807,69 @@ fn reload_settings_from_disk(sender_pid: u32) {
         return;
     }
     let (settings, path, writable) = load_settings();
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.settings = settings;
-            state.settings_path = path;
-            state.settings_writable = writable;
-            state.tokens = ThemeTokens::from_settings(&state.settings, state.os_prefers_dark);
-            state.clock_text = format_clock(state.settings.locale, &now_broken_down());
+    let (dock_changed, auto_hide_toggled) = STATE.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        let Some(state) = borrowed.as_mut() else {
+            return (false, false);
+        };
+        let auto_hide_toggled = state.settings.dock_auto_hide != settings.dock_auto_hide;
+        // Dock pins apply live: when the reloaded pins resolve to
+        // different items than the Dock currently shows, rebuild
+        // from the pins (enriched from the current catalog).
+        // `None` means never customized / reset: back to the four
+        // built-ins and clear the auto-selected flag so the next
+        // catalog can auto-select again. Identical ids keep the
+        // current items (and their enriched titles/icons) and
+        // hover untouched.
+        let candidates = dock_candidates(state);
+        let target = dock_items_from_settings(&settings, &candidates);
+        // Compare ids and titles: a locale change alone should
+        // refresh built-in tooltip titles.
+        let target_ids: Vec<(&str, &str)> = target
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.title.as_str()))
+            .collect();
+        let current_ids: Vec<(&str, &str)> = state
+            .dock_items
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.title.as_str()))
+            .collect();
+        let dock_changed =
+            target_ids != current_ids || (settings.dock_pins.is_none() && state.dock_auto_selected);
+        state.settings = settings;
+        state.settings_path = path;
+        state.settings_writable = writable;
+        state.tokens = ThemeTokens::from_settings(&state.settings, state.os_prefers_dark);
+        state.clock_text = format_clock(state.settings.locale, &now_broken_down());
+        if dock_changed {
+            if state.settings.dock_pins.is_none() {
+                state.dock_auto_selected = false;
+            }
+            state.dock_items = target;
+            state.dock_hover_index = None;
+            state.dock_hover_x = None;
         }
+        recompute_dock_metrics(state);
+        (dock_changed, auto_hide_toggled)
     });
     titlebar_reapply_theme();
     apply_acrylic_all();
     draw_bar();
-    draw_dock();
+    if dock_changed {
+        // Recompute + reposition + redraw + running refresh
+        // (also clears hover again, harmlessly).
+        dock_items_changed();
+    } else {
+        place_windows();
+        draw_dock();
+    }
+    if auto_hide_toggled {
+        // Newly enabled: slide out now instead of waiting for a
+        // hover/leave cycle. Newly disabled: let the hide
+        // progress settle back to shown. Same arming pattern as
+        // startup / mouse-leave.
+        ensure_anim_timer();
+    }
     draw_panel();
     draw_search();
     draw_control();
@@ -3688,6 +4218,100 @@ fn handle_panel_action(action: ShellAction, kind: PanelKind) {
                 launch(index);
             }
         }
+        ShellAction::DockTogglePin => {
+            close_panel();
+            if let PanelKind::DockContext(index) = kind {
+                toggle_dock_pin(index);
+            }
+        }
+        ShellAction::DockReset => {
+            close_panel();
+            reset_dock();
+        }
+    }
+}
+
+/// Reset the Dock to the auto-selected default: clear the
+/// persisted pins (`dock_pins = None`, merge-on-write) and the
+/// auto-selected flag, then immediately re-run auto-selection
+/// from the current catalog's `app.lnk:` candidates. Only a
+/// selection containing at least one real app (Shell entry) is
+/// persisted as the new pins; a built-in-only fallback stays
+/// unpersisted with the flag clear, so the next catalog refresh
+/// tries again instead of freezing on the fallback.
+fn reset_dock() {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.settings.dock_pins = None;
+            state.dock_auto_selected = false;
+        }
+    });
+    persist_dock_pins();
+    let selected = STATE.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        let Some(state) = borrowed.as_mut() else {
+            return false;
+        };
+        let candidates = dock_candidates(state);
+        let items = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            select_default_dock(&candidates, state.settings.locale, MAX_DOCK_ITEMS)
+        };
+        if items
+            .iter()
+            .any(|entry| matches!(entry.launch, DockLaunch::Shell(_)))
+        {
+            state.settings.dock_pins = Some(items.iter().map(|entry| entry.id.clone()).collect());
+            state.dock_auto_selected = true;
+            state.dock_items = items;
+            true
+        } else {
+            state.dock_items = default_dock_items(state.settings.locale);
+            false
+        }
+    });
+    if selected {
+        persist_dock_pins();
+    }
+    dock_items_changed();
+}
+
+/// Pin/unpin a Dock tile from its context menu. Everything in
+/// the Dock is pinned by construction, so toggling removes the
+/// entry — except the last remaining item, which stays (an
+/// empty Dock would strand the user). The separator stays after
+/// the first item, whatever it becomes.
+fn toggle_dock_pin(index: usize) {
+    let changed = STATE.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        let Some(state) = borrowed.as_mut() else {
+            return false;
+        };
+        let Some(entry) = state.dock_items.get_mut(index) else {
+            return false;
+        };
+        entry.pinned = !entry.pinned;
+        if !entry.pinned {
+            if state.dock_items.len() <= 1 {
+                // Last item: ignore the unpin, restore the flag.
+                state.dock_items[index].pinned = true;
+                return false;
+            }
+            state.dock_items.remove(index);
+        }
+        state.settings.dock_pins = Some(
+            state
+                .dock_items
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect(),
+        );
+        true
+    });
+    if changed {
+        persist_dock_pins();
+        dock_items_changed();
     }
 }
 
@@ -4109,6 +4733,7 @@ fn open_control(tab: ControlTab) {
     }
     draw_control();
     draw_bar();
+    redraw_dock_for_tooltip();
     // SAFETY: as above.
     unsafe {
         ShowWindow(hwnd(control_hwnd), SW_SHOWNORMAL);
@@ -4138,6 +4763,7 @@ fn close_control() {
             ShowWindow(hwnd(control_hwnd), SW_HIDE);
         }
         draw_bar();
+        redraw_dock_for_tooltip();
     }
 }
 
@@ -5409,6 +6035,10 @@ struct EnumContext {
     seen_pids: HashSet<u32>,
     own_pid: u32,
     cache: HashMap<u32, String>,
+    /// Snapshot of the Dock contents for this enumeration, so
+    /// the callback never borrows STATE (clone is tiny and only
+    /// happens per refresh, not per window).
+    entries: Vec<DockEntry>,
 }
 
 unsafe extern "system" fn enum_window_proc(window: HWND, lparam: LPARAM) -> i32 {
@@ -5434,14 +6064,7 @@ unsafe extern "system" fn enum_window_proc(window: HWND, lparam: LPARAM) -> i32 
             name
         }
     };
-    let process_matches = DEFAULT_TARGETS.iter().any(|target| {
-        let base = process_name
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(&process_name)
-            .to_ascii_lowercase();
-        target.process_names.contains(&base.as_str())
-    });
+    let process_matches = is_entry_process(&ctx.entries, &process_name);
     // Title is only needed to exclude the desktop ("Program
     // Manager", owned by explorer.exe, must not light Berkas
     // forever) and for the exact-title fallback in core. Fetch it
@@ -6688,10 +7311,10 @@ fn apply_fullscreen_visibility() {
 }
 
 fn refresh_running() {
-    let cache = STATE.with(|cell| {
+    let (cache, entries) = STATE.with(|cell| {
         cell.borrow()
             .as_ref()
-            .map(|state| state.pid_cache.clone())
+            .map(|state| (state.pid_cache.clone(), state.dock_items.clone()))
             .unwrap_or_default()
     });
     let mut ctx = EnumContext {
@@ -6700,6 +7323,7 @@ fn refresh_running() {
         // SAFETY: plain query, hoisted out of the enumeration.
         own_pid: unsafe { GetCurrentProcessId() },
         cache,
+        entries,
     };
     // SAFETY: enum_window_proc receives this context via lparam and
     // EnumWindows is synchronous.
@@ -6709,7 +7333,7 @@ fn refresh_running() {
             &mut ctx as *mut EnumContext as LPARAM,
         );
     }
-    let flags = running_flags(DEFAULT_TARGETS, &ctx.windows);
+    let flags = running_flags_entries(&ctx.entries, &ctx.windows);
 
     // Foreground process: drives the registered Files menu and the
     // fullscreen fallback (foreground window covering the whole
@@ -6976,25 +7600,29 @@ fn running_on_event(event: u32, window: HWND) {
             // SAFETY: plain pid query.
             let mut pid: u32 = 0;
             unsafe { GetWindowThreadProcessId(window, &mut pid) };
-            let cached = STATE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|s| s.pid_cache.get(&pid).cloned())
-            });
-            match cached {
-                Some(name)
-                    if !is_target_process(DEFAULT_TARGETS, &name)
-                        && !name
-                            .rsplit(['\\', '/'])
-                            .next()
-                            .unwrap_or(&name)
-                            .eq_ignore_ascii_case("explorer.exe") =>
-                {
-                    if title_matches_any_target(DEFAULT_TARGETS, &window_title(window)) {
-                        running_schedule_refresh();
-                    }
+            // Checks run inside the shared STATE borrow: no
+            // DockEntry clone on this chatty path.
+            let schedule = STATE.with(|cell| {
+                let borrowed = cell.borrow();
+                match borrowed.as_ref() {
+                    Some(state) => match state.pid_cache.get(&pid) {
+                        Some(name)
+                            if !is_entry_process(&state.dock_items, name)
+                                && !name
+                                    .rsplit(['\\', '/'])
+                                    .next()
+                                    .unwrap_or(name)
+                                    .eq_ignore_ascii_case("explorer.exe") =>
+                        {
+                            title_matches_any_entry(&state.dock_items, &window_title(window))
+                        }
+                        _ => true,
+                    },
+                    None => true,
                 }
-                _ => running_schedule_refresh(),
+            });
+            if schedule {
+                running_schedule_refresh();
             }
         }
         _ => {
@@ -7247,7 +7875,11 @@ fn dock_catalog(locale: Locale) -> Vec<CatalogEntry> {
             } else {
                 SearchLaunch::Shell(resolve_builtin_command(target.command))
             };
-            CatalogEntry { entry, launch }
+            CatalogEntry {
+                entry,
+                launch,
+                target_path: None,
+            }
         })
         .collect()
 }
@@ -7261,6 +7893,7 @@ fn settings_catalog(locale: Locale) -> Vec<CatalogEntry> {
                 SettingsTarget::Uri(uri) => SearchLaunch::Shell(uri.to_string()),
                 SettingsTarget::Action(slug) => SearchLaunch::Action(slug),
             },
+            target_path: None,
         })
         .collect()
 }
@@ -7345,6 +7978,7 @@ fn folder_catalog(locale: Locale) -> Vec<CatalogEntry> {
             CatalogEntry {
                 entry,
                 launch: SearchLaunch::Shell(path.to_string_lossy().into_owned()),
+                target_path: None,
             }
         })
         .collect()
@@ -7401,14 +8035,189 @@ fn builtin_catalog(locale: Locale) -> Vec<CatalogEntry> {
         CatalogEntry {
             entry,
             launch: SearchLaunch::App(argv),
+            target_path: None,
         }
     })
     .collect()
 }
 
+/// .lnk target resolver (0.19.0): one IShellLinkW + IPersistFile
+/// pair reused for every shortcut in a catalog build, on the
+/// indexer thread. COM is initialized once here (same apartment
+/// pattern as `apps_folder_catalog`, which runs after this is
+/// dropped) — never per file. Any failure leaves `target_path`
+/// as `None`; the catalog itself never fails for this.
+/// windows-sys has no IShellLinkW, so vtables are manual, like
+/// the AppsFolder enumeration below. Win32_UI_Shell is enabled
+/// in Cargo.toml, which is what makes ShellLink creatable.
+#[repr(C)]
+struct ShellLinkVtbl {
+    query_interface: unsafe extern "system" fn(
+        *mut c_void,
+        *const windows_sys::core::GUID,
+        *mut *mut c_void,
+    ) -> i32,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_path:
+        unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut WIN32_FIND_DATAW, u32) -> i32,
+}
+
+#[repr(C)]
+struct PersistFileVtbl {
+    query_interface: usize,
+    add_ref: usize,
+    release: usize,
+    // IPersist::GetClassID, IPersistFile::IsDirty — slot order only.
+    get_class_id: usize,
+    is_dirty: usize,
+    load: unsafe extern "system" fn(*mut c_void, *const u16, u32) -> i32,
+}
+
+const CLSID_SHELL_LINK: windows_sys::core::GUID = windows_sys::core::GUID {
+    data1: 0x0002_1401,
+    data2: 0,
+    data3: 0,
+    data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+const IID_ISHELL_LINK_W: windows_sys::core::GUID = windows_sys::core::GUID {
+    data1: 0x0002_14f9,
+    data2: 0,
+    data3: 0,
+    data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+const IID_IPERSIST_FILE: windows_sys::core::GUID = windows_sys::core::GUID {
+    data1: 0x0000_010b,
+    data2: 0,
+    data3: 0,
+    data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+
+struct ShortcutResolver {
+    link: *mut c_void,
+    persist: *mut c_void,
+    com_initialized: bool,
+}
+
+impl ShortcutResolver {
+    fn new() -> ShortcutResolver {
+        // SAFETY: COM apartment for this indexer thread, balanced
+        // in Drop when initialization succeeds (S_FALSE counts:
+        // it still needs the matching CoUninitialize).
+        let com_hr = unsafe { CoInitializeEx(ptr::null(), 0x2) };
+        if com_hr < 0 {
+            return ShortcutResolver {
+                link: ptr::null_mut(),
+                persist: ptr::null_mut(),
+                com_initialized: false,
+            };
+        }
+        // SAFETY: GUIDs are the documented ShellLink CLSID/IIDs;
+        // every acquisition is checked and released in Drop or
+        // on the failure paths below.
+        unsafe {
+            let mut link: *mut c_void = ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_SHELL_LINK,
+                ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ISHELL_LINK_W,
+                &mut link,
+            );
+            if hr < 0 || link.is_null() {
+                return ShortcutResolver {
+                    link: ptr::null_mut(),
+                    persist: ptr::null_mut(),
+                    com_initialized: true,
+                };
+            }
+            let vtbl = *(link as *const *const ShellLinkVtbl);
+            let mut persist: *mut c_void = ptr::null_mut();
+            let hr = ((*vtbl).query_interface)(link, &IID_IPERSIST_FILE, &mut persist);
+            if hr < 0 || persist.is_null() {
+                shell_release(link);
+                return ShortcutResolver {
+                    link: ptr::null_mut(),
+                    persist: ptr::null_mut(),
+                    com_initialized: true,
+                };
+            }
+            ShortcutResolver {
+                link,
+                persist,
+                com_initialized: true,
+            }
+        }
+    }
+
+    /// Absolute target path of a .lnk, or `None` on any failure
+    /// (broken shortcut, relative/empty target, COM unavailable).
+    fn resolve(&mut self, path: &Path) -> Option<String> {
+        if self.link.is_null() || self.persist.is_null() {
+            return None;
+        }
+        let wide_path = wide(&path.to_string_lossy());
+        // SAFETY: link/persist are live COM interfaces owned by
+        // self; buffers outlive the calls. STGM_READ = 0; GetPath
+        // flags 0 = expanded path (no SLGP_RAWPATH env vars).
+        unsafe {
+            let persist_vtbl = *(self.persist as *const *const PersistFileVtbl);
+            if ((*persist_vtbl).load)(self.persist, wide_path.as_ptr(), 0) < 0 {
+                return None;
+            }
+            let mut buf = [0u16; 1024];
+            let mut find_data: WIN32_FIND_DATAW = std::mem::zeroed();
+            let link_vtbl = *(self.link as *const *const ShellLinkVtbl);
+            if ((*link_vtbl).get_path)(
+                self.link,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+                &mut find_data,
+                0,
+            ) < 0
+            {
+                return None;
+            }
+            let len = buf.iter().position(|c| *c == 0)?;
+            if len == 0 {
+                return None;
+            }
+            let text = String::from_utf16_lossy(&buf[..len]);
+            if Path::new(&text).is_absolute() {
+                Some(text)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl Drop for ShortcutResolver {
+    fn drop(&mut self) {
+        // SAFETY: interfaces acquired in new(), released once;
+        // CoUninitialize balances a successful CoInitializeEx.
+        unsafe {
+            if !self.persist.is_null() {
+                shell_release(self.persist);
+            }
+            if !self.link.is_null() {
+                shell_release(self.link);
+            }
+            if self.com_initialized {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
 /// Recursive .lnk walk with hard bounds. Returns app entries in
 /// walk order; caller dedupes by title (per-user tree first).
-fn walk_shortcuts(root: &Path, out: &mut Vec<CatalogEntry>, deadline: Instant) {
+fn walk_shortcuts(
+    root: &Path,
+    out: &mut Vec<CatalogEntry>,
+    deadline: Instant,
+    resolver: &mut ShortcutResolver,
+) {
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
     let mut visited_dirs = 0usize;
     while let Some((dir, depth)) = stack.pop() {
@@ -7467,9 +8276,24 @@ fn walk_shortcuts(root: &Path, out: &mut Vec<CatalogEntry>, deadline: Instant) {
                 if !parent.is_empty() {
                     entry.keywords.push(parent);
                 }
+                // Honor the catalog deadline per shortcut, not
+                // just per directory: resolving a target (COM
+                // load + GetPath, possibly a slow/network path)
+                // is the expensive step, and one directory can
+                // hold hundreds. Past the deadline the entry is
+                // still catalogued with no target — the icon
+                // falls back to the .lnk itself and running
+                // matching just has less to go on — instead of
+                // holding the indexer past its budget.
+                let target_path = if Instant::now() < deadline {
+                    resolver.resolve(&path)
+                } else {
+                    None
+                };
                 out.push(CatalogEntry {
                     entry,
                     launch: SearchLaunch::Shell(path.to_string_lossy().into_owned()),
+                    target_path,
                 });
             }
         }
@@ -7521,6 +8345,7 @@ fn walk_files(root: &Path, out: &mut Vec<CatalogEntry>, budget: &mut usize, dead
                     out.push(CatalogEntry {
                         entry,
                         launch: SearchLaunch::Shell(path.to_string_lossy().into_owned()),
+                        target_path: None,
                     });
                 }
             } else if file_type.is_file() {
@@ -7537,6 +8362,7 @@ fn walk_files(root: &Path, out: &mut Vec<CatalogEntry>, budget: &mut usize, dead
                 out.push(CatalogEntry {
                     entry,
                     launch: SearchLaunch::Shell(path.to_string_lossy().into_owned()),
+                    target_path: None,
                 });
             }
         }
@@ -7800,6 +8626,7 @@ fn apps_folder_catalog(locale: Locale, deadline: Instant) -> Vec<CatalogEntry> {
                             out.push(CatalogEntry {
                                 entry,
                                 launch: SearchLaunch::Shell(format!("shell:AppsFolder\\{aumid}")),
+                                target_path: None,
                             });
                         }
                         shell_release(enumerator);
@@ -7821,11 +8648,15 @@ fn build_catalog(locale: Locale, index_files: bool) -> Vec<CatalogEntry> {
     let mut catalog = base_catalog(locale);
 
     let mut apps: Vec<CatalogEntry> = Vec::new();
+    // One COM resolver for both shortcut trees; dropped before
+    // the AppsFolder enumeration initializes COM its own way.
+    let mut resolver = ShortcutResolver::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
         walk_shortcuts(
             &PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"),
             &mut apps,
             deadline,
+            &mut resolver,
         );
     }
     if let Some(program_data) = std::env::var_os("ProgramData") {
@@ -7833,8 +8664,10 @@ fn build_catalog(locale: Locale, index_files: bool) -> Vec<CatalogEntry> {
             &PathBuf::from(program_data).join(r"Microsoft\Windows\Start Menu\Programs"),
             &mut apps,
             deadline,
+            &mut resolver,
         );
     }
+    drop(resolver);
     // Dedupe apps by title (per-user wins), and drop shortcuts whose
     // title duplicates a Dock target label in either locale.
     let dock_titles: HashSet<String> = DEFAULT_TARGETS
@@ -7956,38 +8789,106 @@ fn on_index_ready() {
         });
         return;
     };
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.catalog = catalog;
-            state.index_refreshing = false;
-            // Rebuild an open session over the fresh catalog,
-            // preserving the query being typed.
-            if let Some(search) = state.search.as_mut() {
-                let query = search.session.query().to_string();
-                let selected = search.session.selected_index();
-                let entries: Vec<SearchEntry> =
-                    state.catalog.iter().map(|c| c.entry.clone()).collect();
-                search.session = SearchSession::new_with_usage(
-                    entries,
-                    suggestion_ids(),
-                    state.search_usage.clone(),
-                    now_unix_seconds(),
-                );
-                search.session.set_query(&query);
-                // Keep the user's place: selection and hover survive
-                // a background index swap (clamped to new results).
-                let count = search.session.result_count();
-                if count > 0 {
-                    search.session.select(selected.min(count - 1));
-                }
-                if let Some(hover) = search.hover {
-                    search.hover = if hover < count { Some(hover) } else { None };
-                }
-                search.layout =
-                    SearchPanelLayout::layout(state.work_area, search.session.result_count());
+    let (dock_changed, persist_pins) = STATE.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        let Some(state) = borrowed.as_mut() else {
+            return (false, false);
+        };
+        state.catalog = catalog;
+        state.index_refreshing = false;
+        // Rebuild an open session over the fresh catalog,
+        // preserving the query being typed.
+        if let Some(search) = state.search.as_mut() {
+            let query = search.session.query().to_string();
+            let selected = search.session.selected_index();
+            let entries: Vec<SearchEntry> = state.catalog.iter().map(|c| c.entry.clone()).collect();
+            search.session = SearchSession::new_with_usage(
+                entries,
+                suggestion_ids(),
+                state.search_usage.clone(),
+                now_unix_seconds(),
+            );
+            search.session.set_query(&query);
+            // Keep the user's place: selection and hover survive
+            // a background index swap (clamped to new results).
+            let count = search.session.result_count();
+            if count > 0 {
+                search.session.select(selected.min(count - 1));
             }
+            if let Some(hover) = search.hover {
+                search.hover = if hover < count { Some(hover) } else { None };
+            }
+            search.layout =
+                SearchPanelLayout::layout(state.work_area, search.session.result_count());
+        }
+        // Dock candidates: Start Menu shortcuts with their
+        // resolved targets and search usage.
+        let candidates = dock_candidates(state);
+        if state.settings.dock_pins.is_none() && !state.dock_auto_selected {
+            // Auto-select the Dock and persist it as pins — but
+            // only when the selection contains at least one real
+            // app (Shell entry). A built-in-only fallback (empty
+            // or not-yet-indexed catalog) must not freeze: leave
+            // pins unset and the flag clear so the next catalog
+            // refresh tries again. Once persisted, later
+            // refreshes never reshuffle.
+            let items = select_default_dock(&candidates, state.settings.locale, MAX_DOCK_ITEMS);
+            if !items
+                .iter()
+                .any(|entry| matches!(entry.launch, DockLaunch::Shell(_)))
+            {
+                return (false, false);
+            }
+            state.dock_auto_selected = true;
+            state.settings.dock_pins = Some(items.iter().map(|entry| entry.id.clone()).collect());
+            state.dock_items = items;
+            (true, true)
+        } else if state.settings.dock_pins.is_some() {
+            // Enrich existing pins with resolved target/icon (and
+            // a process name for the running dot) without
+            // changing order or contents.
+            let mut enriched = false;
+            for entry in state.dock_items.iter_mut() {
+                let Some(candidate) = candidates.iter().find(|c| c.id == entry.id) else {
+                    continue;
+                };
+                // Pins rebuilt at startup derive their title from
+                // the (lowercased) shortcut path; the catalog has
+                // the real display title.
+                if entry.title != candidate.title {
+                    entry.title = candidate.title.clone();
+                    enriched = true;
+                }
+                if entry.target_path.is_none() && candidate.target_path.is_some() {
+                    entry.target_path = candidate.target_path.clone();
+                    enriched = true;
+                }
+                if entry.icon_path.is_none() {
+                    entry.icon_path = Some(candidate.launch_path.clone());
+                    enriched = true;
+                }
+                if entry.process_names.is_empty() {
+                    if let Some(target) = &entry.target_path {
+                        if let Some(name) = Path::new(target).file_name() {
+                            entry
+                                .process_names
+                                .push(name.to_string_lossy().to_ascii_lowercase());
+                            enriched = true;
+                        }
+                    }
+                }
+            }
+            (enriched, false)
+        } else {
+            (false, false)
         }
     });
+    if persist_pins {
+        persist_dock_pins();
+    }
+    if dock_changed {
+        dock_items_changed();
+    }
     draw_search();
 }
 
@@ -8092,6 +8993,7 @@ fn open_search() {
         });
         draw_search();
     }
+    redraw_dock_for_tooltip();
     ensure_anim_timer();
 }
 
@@ -8129,6 +9031,7 @@ fn close_search(restore_focus: bool) {
                 SetForegroundWindow(hwnd(prev));
             }
         }
+        redraw_dock_for_tooltip();
     }
 }
 
@@ -8661,6 +9564,11 @@ fn relocate_to_monitor(monitor: MonitorGeometry) {
             state.screen = monitor.screen;
             state.work_area = monitor.work_area;
             state.bar_rect = bar_rect;
+            // Hover described the old monitor's geometry; the
+            // new work area may also clamp the icon size.
+            state.dock_hover_index = None;
+            state.dock_hover_x = None;
+            recompute_dock_metrics(state);
         }
     });
     LAST_WINDOW_RECT.with(|cell| cell.borrow_mut().clear());
@@ -8799,6 +9707,10 @@ fn refresh_geometry() {
             state.screen = screen;
             state.work_area = work;
             state.bar_rect = bar_rect;
+            // Stale hover + work-area icon clamp, as on relocate.
+            state.dock_hover_index = None;
+            state.dock_hover_x = None;
+            recompute_dock_metrics(state);
         }
     });
     place_windows();
@@ -9039,26 +9951,43 @@ fn shell_open_args(target: &str, args: Option<&str>) -> bool {
 }
 
 fn launch(index: usize) {
-    let Some(target) = DEFAULT_TARGETS.get(index) else {
+    let entry = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|state| state.dock_items.get(index).cloned())
+    });
+    let Some(entry) = entry else {
         return;
     };
-    // Berkas tile: Zylunara Files when present beside the shell,
-    // Explorer as the honest fallback.
-    if target.id == "app.explorer" {
+    match &entry.launch {
+        DockLaunch::Builtin(id) => launch_builtin_id(id),
+        DockLaunch::Shell(path) => {
+            if shell_open(path) && entry.id.starts_with("app.lnk:") {
+                record_search_usage(&entry.id);
+            }
+        }
+    }
+}
+
+/// Built-in tile launch by id (the pre-0.19.0 `launch` body):
+/// Zylunara Files/apps when installed beside the shell, the
+/// Windows app as the honest fallback.
+fn launch_builtin_id(id: &str) {
+    if id == "app.explorer" {
         if let Some(files) = files_exe_path() {
             if shell_open(&files.to_string_lossy()) {
                 return;
             }
         }
     }
-    // Phase 7: Pengaturan/Catatan/Kalkulator tiles open the
-    // Zylunara apps when installed, Windows apps otherwise.
-    if let Some(argv) = builtin_argv(target.id) {
+    if let Some(argv) = builtin_argv(id) {
         if launch_builtin(argv) {
             return;
         }
     }
-    shell_open(&resolve_builtin_command(target.command));
+    if let Some(target) = DEFAULT_TARGETS.iter().find(|t| t.id == id) {
+        shell_open(&resolve_builtin_command(target.command));
+    }
 }
 
 fn track_leave(window: HWND) {
@@ -9230,13 +10159,48 @@ unsafe extern "system" fn wnd_proc(
                             let y = (sy - rc.top as f32) / state.scale;
                             let w = (rc.right - rc.left) as f32 / state.scale;
                             let h = (rc.bottom - rc.top) as f32 / state.scale;
-                            let r = match surface {
-                                Surface::Dock | Surface::Search | Surface::Control => {
-                                    state.tokens.corner_radius + 6.0
-                                }
-                                _ => state.tokens.corner_radius,
-                            };
-                            Rect::new(0.0, 0.0, w, h).contains_rounded(r, x, y)
+                            if surface == Surface::Dock {
+                                // The pill captures, expanded into
+                                // the tooltip strip exactly as far
+                                // as core hover_index reaches, so
+                                // hover/magnification start where
+                                // the mouse is captured: bottom
+                                // 14px above the pill, vertical 8px
+                                // beside it. Everything beyond is
+                                // click-through. The pill itself —
+                                // including the 4px auto-hide reveal
+                                // strip left inside the work-area
+                                // edge — is HTCLIENT, so touching
+                                // the strip reveals the Dock.
+                                let pill =
+                                    state.dock_metrics.pill_rect(state.settings.dock_position);
+                                let expanded = match state.settings.dock_position {
+                                    DockPosition::Bottom => Rect::new(
+                                        pill.x,
+                                        pill.y - 14.0,
+                                        pill.width,
+                                        pill.height + 14.0,
+                                    ),
+                                    DockPosition::Left => {
+                                        Rect::new(pill.x, pill.y, pill.width + 8.0, pill.height)
+                                    }
+                                    DockPosition::Right => Rect::new(
+                                        pill.x - 8.0,
+                                        pill.y,
+                                        pill.width + 8.0,
+                                        pill.height,
+                                    ),
+                                };
+                                expanded.contains(x, y)
+                            } else {
+                                let r = match surface {
+                                    Surface::Search | Surface::Control => {
+                                        state.tokens.corner_radius + 6.0
+                                    }
+                                    _ => state.tokens.corner_radius,
+                                };
+                                Rect::new(0.0, 0.0, w, h).contains_rounded(r, x, y)
+                            }
                         })
                         .unwrap_or(true)
                 });
@@ -9540,24 +10504,49 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 Surface::Dock => {
-                    STATE.with(|cell| {
-                        if let Some(state) = cell.borrow_mut().as_mut() {
-                            // Axis coordinate: x for bottom Dock,
-                            // y for left/right. Entering the reveal
-                            // strip also un-hides via step_animation.
-                            let axis = if state.settings.dock_position.is_vertical() {
-                                y
-                            } else {
-                                x
-                            };
-                            if state.dock_hover_x.is_none()
-                                && state.dock_strength_spring.value < 0.05
-                            {
-                                state.dock_cursor_spring.snap_to(axis);
+                    let hover_changed = STATE.with(|cell| {
+                        let mut borrowed = cell.borrow_mut();
+                        match borrowed.as_mut() {
+                            Some(state) => {
+                                // Axis coordinate: x for bottom Dock,
+                                // y for left/right. Entering the reveal
+                                // strip also un-hides via step_animation.
+                                let axis = if state.settings.dock_position.is_vertical() {
+                                    y
+                                } else {
+                                    x
+                                };
+                                if state.dock_hover_x.is_none()
+                                    && state.dock_strength_spring.value < 0.05
+                                {
+                                    state.dock_cursor_spring.snap_to(axis);
+                                }
+                                state.dock_hover_x = Some(axis);
+                                // Tooltip target from the slots as
+                                // currently displayed.
+                                let slots = current_dock_slots(state);
+                                let hover = state.dock_metrics.hover_index(
+                                    &slots,
+                                    state.settings.dock_position,
+                                    x,
+                                    y,
+                                );
+                                if hover != state.dock_hover_index {
+                                    state.dock_hover_index = hover;
+                                    true
+                                } else {
+                                    false
+                                }
                             }
-                            state.dock_hover_x = Some(axis);
+                            None => false,
                         }
                     });
+                    if hover_changed {
+                        // Tooltip follows the hovered tile even
+                        // when magnification has settled (no
+                        // animation frames at idle otherwise).
+                        let _ = draw_dock();
+                    }
                     ensure_anim_timer();
                 }
                 Surface::Panel => {
@@ -9685,9 +10674,11 @@ unsafe extern "system" fn wnd_proc(
                     STATE.with(|cell| {
                         if let Some(state) = cell.borrow_mut().as_mut() {
                             state.dock_hover_x = None;
+                            state.dock_hover_index = None;
                         }
                     });
-                    // Magnification springs back to flat.
+                    // Magnification springs back to flat; the
+                    // animation redraws without the tooltip.
                     ensure_anim_timer();
                 }
                 Surface::Panel => {
@@ -9750,7 +10741,6 @@ unsafe extern "system" fn wnd_proc(
                         })
                     });
                     match zone {
-                        Some(BarZoneKind::Exit) => quit(),
                         Some(BarZoneKind::AppName) => toggle_panel(PanelKind::BarMenu(0)),
                         Some(BarZoneKind::Menu(i)) => toggle_panel(PanelKind::BarMenu(i + 1)),
                         Some(BarZoneKind::Search) => toggle_search(),
@@ -9976,6 +10966,12 @@ unsafe extern "system" fn wnd_proc(
                         state.screen = screen;
                         state.work_area = work;
                         state.bar_rect = bar_rect;
+                        // Hover coordinates were in the old
+                        // scale/geometry; the new work area may
+                        // also clamp the icon size.
+                        state.dock_hover_index = None;
+                        state.dock_hover_x = None;
+                        recompute_dock_metrics(state);
                     }
                 });
                 place_windows();
@@ -10308,14 +11304,23 @@ fn run_shell(autostart: bool, after_update: Option<String>) -> Result<(), String
     };
     let (_, work_area) = screen_geometry(scale);
 
-    let base = settings.dock_icon_size as f32;
-    let dock_metrics = dock_window_metrics(
-        DEFAULT_TARGETS.len(),
+    let dock_items = initial_dock_items(&settings);
+    let base = effective_dock_base(
+        dock_items.len(),
+        settings.dock_icon_size as f32,
+        settings.dock_magnification,
+        settings.dock_position,
+        work_area,
+    );
+    let dock_metrics = dock_window_metrics_with_separator(
+        dock_items.len().max(1),
         base,
-        base * 1.5,
+        base * 1.375,
         8.0,
         settings.dock_magnification,
+        if dock_items.len() > 1 { Some(0) } else { None },
     );
+    let dock_item_count = dock_items.len();
 
     let (hotkey_active, hotkey_notice) =
         register_search_hotkey(bar, settings.search_hotkey, locale);
@@ -10343,11 +11348,14 @@ fn run_shell(autostart: bool, after_update: Option<String>) -> Result<(), String
             bar_rect,
             appbar_registered,
             dock_metrics,
+            dock_items,
+            dock_hover_index: None,
+            dock_auto_selected: false,
             dock_hover_x: None,
             bar_hover: None,
             clock_text: format_clock(locale, &now_broken_down()),
             panel: None,
-            running: vec![false; DEFAULT_TARGETS.len()],
+            running: vec![false; dock_item_count],
             dock_cursor_spring: Spring::new(dock_metrics.width / 2.0, 0.09),
             dock_strength_spring: Spring::new(0.0, 0.12),
             dock_hide_progress: 0.0,

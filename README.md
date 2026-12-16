@@ -9,7 +9,7 @@ sebelumnya (itu bukan jaminan merek dagang).
 > **Status: Fase 9 — GPU blur + vsync di atas 8 fase roadmap**
 > (menu bar + Dock + pencarian cepat + pengelola berkas + pusat
 > kontrol & notifikasi + title bar aman opt-in + aplikasi
-> bawaan + installer/updater/rilis), versi **0.18.0**. Di Windows 11 sekarang ada **menu bar** di atas yang
+> bawaan + installer/updater/rilis), versi **0.19.0**. Di Windows 11 sekarang ada **menu bar** di atas yang
 > beneran bisa diklik, jam hidup format Indonesia, tombol **Cari**,
 > **Dock** di tengah di atas taskbar dengan magnifikasi pointer,
 > dan **pencarian cepat** Ctrl+Alt+Space. Baru di Fase 4:
@@ -148,11 +148,16 @@ fallback ke aplikasi Windows dan shell tetap jalan normal.
 Aplikasi bawaan juga bisa dijalankan langsung:
 `zylunara-apps.exe pengaturan|catatan|kalkulator|jam|terminal|monitor`.
 
-**Yang harus lu lihat:** bar kaca di tepi atas layar (Zylunara +
-Berkas/Sunting/Tampilan/Jendela/Bantuan di kiri; jam kayak
-"Rab, 16 Des 2026  22.36" dan ✕ di kanan), plus Dock kaca di tengah
-bawah, melayang di atas taskbar, isinya 4 tile warna berlabel Berkas,
-Catatan, Kalkulator, Pengaturan. Jendela aplikasi yang dimaksimalkan
+**Yang harus lu lihat:** bar kaca tipis di tepi atas layar (Zylunara +
+Berkas/Sunting/Tampilan/Jendela/Bantuan di kiri; Cari/Kontrol/jam kayak
+"Rab, 16 Des 2026  22.36" di kanan, tanpa tombol ✕ — keluar lewat menu
+Zylunara), plus Dock kaca ramping di tengah bawah, melayang di atas
+taskbar: ikon saja tanpa label permanen (nama aplikasi muncul sebagai
+tooltip saat hover), separator setelah Berkas, titik kecil di bawah
+ikon aplikasi yang lagi jalan. Isi Dock pertama kali dipilih otomatis
+dari aplikasi nyata yang terdeteksi di Start Menu (browser, VS Code,
+Discord, Steam, dst. dengan ikon aslinya) plus aplikasi bawaan
+Zylunara; pilihan itu tersimpan sebagai pin di settings.toml. Jendela aplikasi yang dimaksimalkan
 berhenti di bawah bar (reservasi AppBar), bukan ketutup bar.
 
 **Yang bisa dicoba:**
@@ -172,8 +177,11 @@ berhenti di bawah bar (reservasi AppBar), bukan ketutup bar.
   mengembang/mengecil halus, nggak lompat). Dropdown menu muncul
   dengan fade + geser halus. Klik tile: aplikasinya kebuka, dan
   titik kecil muncul di bawah
-  labelnya selama aplikasi itu jalan.
-- Klik kanan tile Dock: menu konteks Buka … / Keluar dari Zylunara.
+  ikonnya selama aplikasi itu jalan, dan nama aplikasi muncul
+  sebagai tooltip di atas ikon yang di-hover.
+- Klik kanan tile Dock: menu konteks Buka … / Lepas dari Dock /
+  Keluar dari Zylunara. Melepas tile menyimpannya ke `dock_pins`
+  di settings.toml; Dock tidak diacak ulang oleh refresh indeks.
   Klik kanan di bar membuka menu Zylunara (di 2a klik kanan =
   keluar; sekarang nggak lagi, biar nggak kepencet).
 - **Ctrl+Alt+Space** (atau tombol **Cari** di bar, atau menu

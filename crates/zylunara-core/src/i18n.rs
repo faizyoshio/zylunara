@@ -107,6 +107,12 @@ fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
         (Locale::En, "menu.active.unavailable") => "Active app menu unavailable",
         (Locale::Id, "dock.open") => "Buka",
         (Locale::En, "dock.open") => "Open",
+        (Locale::Id, "dock.pin") => "Sematkan ke Dock",
+        (Locale::En, "dock.pin") => "Pin to Dock",
+        (Locale::Id, "dock.unpin") => "Lepas dari Dock",
+        (Locale::En, "dock.unpin") => "Unpin from Dock",
+        (Locale::Id, "dock.reset") => "Atur ulang isi Dock",
+        (Locale::En, "dock.reset") => "Reset Dock contents",
         (Locale::Id, "about.line1") => {
             "Shell desktop kaca untuk Windows 11, ditulis native di Rust."
         }
@@ -710,6 +716,9 @@ pub const ALL_KEYS: &[&str] = &[
     "menu.window.close",
     "menu.active.unavailable",
     "dock.open",
+    "dock.pin",
+    "dock.unpin",
+    "dock.reset",
     "about.line1",
     "about.line2",
     "about.line3",

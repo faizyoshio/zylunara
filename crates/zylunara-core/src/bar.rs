@@ -1,5 +1,7 @@
-//! Top bar layout: app name and menus on the left, clock and a clear
-//! exit button on the right.
+//! Top bar layout: app name and menus on the left, search, control
+//! center, and the clock (flush right) on the right. There is no
+//! exit button in the bar (0.19.0); quitting lives in the Zylunara
+//! menu and the Dock context menu.
 //!
 //! The renderer measures text (only it knows the real font metrics) and
 //! hands the widths in; this module decides where each zone sits and
@@ -8,7 +10,7 @@
 use crate::geometry::Rect;
 
 /// Logical height of the top bar.
-pub const BAR_HEIGHT: f32 = 32.0;
+pub const BAR_HEIGHT: f32 = 30.0;
 /// Horizontal padding at both ends of the bar.
 pub const BAR_PADDING: f32 = 12.0;
 /// Gap between neighbouring zones.
@@ -17,8 +19,6 @@ pub const BAR_GAP: f32 = 16.0;
 pub const SEARCH_ZONE_WIDTH: f32 = 52.0;
 /// Width of the control-center zone between search and clock.
 pub const CONTROL_ZONE_WIDTH: f32 = 52.0;
-/// Width of the exit (✕) button zone at the far right.
-pub const EXIT_BUTTON_WIDTH: f32 = 36.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarZoneKind {
@@ -27,7 +27,6 @@ pub enum BarZoneKind {
     Search,
     Control,
     Clock,
-    Exit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,7 +46,8 @@ impl TopBarLayout {
     ///
     /// `app_name_width` and each entry of `menu_widths` are measured text
     /// widths; `clock_width` is the measured clock text width. Zones that
-    /// would collide with the right-hand clock/exit cluster are dropped
+    /// would collide with the right-hand search/control/clock cluster
+    /// are dropped
     /// from the right (menus first), so a narrow screen degrades instead
     /// of overlapping.
     pub fn layout(
@@ -62,15 +62,10 @@ impl TopBarLayout {
             return TopBarLayout { height, zones };
         }
 
-        // Right cluster first: exit button pinned to the right edge,
-        // clock immediately to its left.
-        let exit_rect = Rect::new(
-            (width - EXIT_BUTTON_WIDTH).max(0.0),
-            0.0,
-            EXIT_BUTTON_WIDTH.min(width),
-            height,
-        );
-        let clock_x = (exit_rect.x - BAR_GAP - clock_width).max(0.0);
+        // Right cluster first: clock flush against the right edge
+        // (clock right = width - BAR_PADDING), control and search
+        // to its left.
+        let clock_x = (width - BAR_PADDING - clock_width).max(0.0);
         let clock_rect = Rect::new(clock_x, 0.0, clock_width, height);
         // Quick-search entry point: always reachable even if every
         // global hotkey chord is taken by another app.
@@ -121,10 +116,6 @@ impl TopBarLayout {
             kind: BarZoneKind::Clock,
             rect: clock_rect,
         });
-        zones.push(BarZone {
-            kind: BarZoneKind::Exit,
-            rect: exit_rect,
-        });
 
         TopBarLayout { height, zones }
     }
@@ -156,9 +147,9 @@ mod tests {
         let menu0 = layout.zone(BarZoneKind::Menu(0)).unwrap();
         assert!(menu0.rect.x > app.rect.right());
         let clock = layout.zone(BarZoneKind::Clock).unwrap();
-        let exit = layout.zone(BarZoneKind::Exit).unwrap();
-        assert_eq!(exit.rect.right(), 1280.0);
-        assert!(clock.rect.right() < exit.rect.x);
+        // Clock flush right; no exit zone exists any more.
+        assert_eq!(clock.rect.right(), 1280.0 - BAR_PADDING);
+        assert_eq!(clock.rect.right(), 1280.0 - 12.0);
         assert!(layout.zone(BarZoneKind::Menu(2)).unwrap().rect.right() < clock.rect.x);
     }
 
@@ -167,8 +158,9 @@ mod tests {
         let layout = TopBarLayout::layout(1280.0, 70.0, &[50.0], 180.0);
         assert_eq!(layout.hit_test(20.0, 16.0), Some(BarZoneKind::AppName));
         assert_eq!(layout.hit_test(110.0, 16.0), Some(BarZoneKind::Menu(0)));
-        assert_eq!(layout.hit_test(1270.0, 16.0), Some(BarZoneKind::Exit));
-        assert_eq!(layout.hit_test(1100.0, 16.0), Some(BarZoneKind::Clock));
+        // Past the clock's right edge (width - BAR_PADDING) is dead.
+        assert_eq!(layout.hit_test(1270.0, 15.0), None);
+        assert_eq!(layout.hit_test(1100.0, 15.0), Some(BarZoneKind::Clock));
         assert_eq!(layout.hit_test(600.0, 16.0), None);
         let control = layout.zone(BarZoneKind::Control).unwrap();
         let clock = layout.zone(BarZoneKind::Clock).unwrap();
@@ -183,8 +175,7 @@ mod tests {
     #[test]
     fn narrow_screen_drops_menus_instead_of_overlapping() {
         let layout = TopBarLayout::layout(420.0, 70.0, &[50.0, 60.0, 70.0, 80.0], 180.0);
-        // Exit and clock always survive; menus that would collide drop.
-        assert!(layout.zone(BarZoneKind::Exit).is_some());
+        // Clock always survives; menus that would collide drop.
         assert!(layout.zone(BarZoneKind::Clock).is_some());
         let clock_x = layout.zone(BarZoneKind::Clock).unwrap().rect.x;
         for zone in &layout.zones {

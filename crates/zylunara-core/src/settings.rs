@@ -42,6 +42,8 @@ pub const MAX_GLASS_OPACITY: f32 = 1.0;
 pub const MIN_BLUR_INTENSITY: f32 = 0.0;
 pub const MAX_BLUR_INTENSITY: f32 = 1.0;
 pub const DEFAULT_BLUR_INTENSITY: f32 = 0.7;
+/// Cap on user-pinned Dock entries (`Settings::dock_pins`).
+pub const MAX_DOCK_PINS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -66,6 +68,12 @@ pub struct Settings {
     /// Base dock icon size in logical pixels.
     pub dock_icon_size: u32,
     pub dock_magnification: bool,
+    /// User-pinned Dock entry ids, in Dock order (0.19.0).
+    /// `None` = never customized: the shell picks a default Dock
+    /// from installed apps. `Some(vec![])` = the user unpinned
+    /// everything on purpose. The distinction matters, so the
+    /// settings file only writes the key when this is `Some`.
+    pub dock_pins: Option<Vec<String>>,
     /// Hide the dock until the pointer touches the screen edge.
     pub dock_auto_hide: bool,
     pub menu_bar_visible: bool,
@@ -111,6 +119,7 @@ impl Default for Settings {
             dock_position: DockPosition::Bottom,
             dock_icon_size: 48,
             dock_magnification: true,
+            dock_pins: None,
             dock_auto_hide: false,
             menu_bar_visible: true,
             menu_bar_all_displays: false,
@@ -219,6 +228,25 @@ impl Settings {
             true
         });
         self.titlebar_allowlist.truncate(MAX_ALLOWLIST_ENTRIES);
+        // Dock pins: trim, drop empties and anything carrying
+        // control characters, dedupe keeping first occurrence,
+        // cap the list. `None` (never customized) stays `None`.
+        if let Some(pins) = &mut self.dock_pins {
+            let mut seen: Vec<String> = Vec::new();
+            pins.retain_mut(|pin| {
+                let trimmed = pin.trim();
+                if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+                    return false;
+                }
+                if seen.iter().any(|s| s == trimmed) {
+                    return false;
+                }
+                seen.push(trimmed.to_string());
+                *pin = trimmed.to_string();
+                true
+            });
+            pins.truncate(MAX_DOCK_PINS);
+        }
         if self.last_update_check < 0 {
             self.last_update_check = 0;
         }
@@ -351,6 +379,51 @@ mod tests {
         assert!(s.sanitize());
         assert_eq!(s.titlebar_allowlist, vec![good]);
         assert!(!s.sanitize());
+    }
+
+    #[test]
+    fn dock_pins_default_none_and_sanitize() {
+        assert_eq!(Settings::default().dock_pins, None);
+        let mut s = Settings {
+            dock_pins: Some(vec![
+                " app.explorer ".to_string(),
+                String::new(),
+                "   ".to_string(),
+                "app.explorer".to_string(),
+                "bad\u{7}id".to_string(),
+                "app.lnk:C:\\Apps\\Foo Bar.lnk".to_string(),
+            ]),
+            ..Settings::default()
+        };
+        assert!(s.sanitize());
+        assert_eq!(
+            s.dock_pins,
+            Some(vec![
+                "app.explorer".to_string(),
+                "app.lnk:C:\\Apps\\Foo Bar.lnk".to_string(),
+            ])
+        );
+        assert!(!s.sanitize());
+        // Cap at MAX_DOCK_PINS, order preserved.
+        let mut s = Settings {
+            dock_pins: Some((0..40).map(|i| format!("pin.{i}")).collect()),
+            ..Settings::default()
+        };
+        assert!(s.sanitize());
+        let pins = s.dock_pins.unwrap();
+        assert_eq!(pins.len(), MAX_DOCK_PINS);
+        assert_eq!(pins[0], "pin.0");
+        assert_eq!(
+            pins[MAX_DOCK_PINS - 1],
+            format!("pin.{}", MAX_DOCK_PINS - 1)
+        );
+        // Some([]) is a deliberate choice, not repaired into None.
+        let mut s = Settings {
+            dock_pins: Some(Vec::new()),
+            ..Settings::default()
+        };
+        assert!(!s.sanitize());
+        assert_eq!(s.dock_pins, Some(Vec::new()));
     }
 
     #[test]

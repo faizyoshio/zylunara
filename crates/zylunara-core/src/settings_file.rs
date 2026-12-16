@@ -72,6 +72,48 @@ impl DockPosition {
 /// The header tells a human editor what the file is; every key is
 /// written explicitly so the file doubles as documentation of what
 /// can be changed.
+/// Percent-encode one dock pin id for the `;`-joined settings
+/// value: `%` first (so decoding is unambiguous), then the
+/// separator `;` and the string quote `"`. Backslashes and spaces
+/// (Windows paths) pass through raw; the parser does no escape
+/// processing inside quoted strings.
+fn encode_dock_pin(pin: &str) -> String {
+    pin.replace('%', "%25")
+        .replace(';', "%3B")
+        .replace('"', "%22")
+}
+
+/// Inverse of [`encode_dock_pin`]; hex digits are case-insensitive
+/// and unknown `%` sequences pass through untouched (hand edits).
+fn decode_dock_pin(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let decoded = match (
+                (bytes[i + 1] as char).to_ascii_uppercase(),
+                (bytes[i + 2] as char).to_ascii_uppercase(),
+            ) {
+                ('3', 'B') => Some(';'),
+                ('2', '2') => Some('"'),
+                ('2', '5') => Some('%'),
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                i += 3;
+                continue;
+            }
+        }
+        // Copy one whole UTF-8 char, never a lone byte.
+        let ch_len = value[i..].chars().next().map_or(1, |c| c.len_utf8());
+        out.push_str(&value[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
 pub fn settings_to_toml(settings: &Settings) -> String {
     let allowlist = settings
         .titlebar_allowlist
@@ -79,7 +121,7 @@ pub fn settings_to_toml(settings: &Settings) -> String {
         .map(|entry| entry.to_setting())
         .collect::<Vec<_>>()
         .join("; ");
-    format!(
+    let mut text = format!(
         "# Pengaturan Zylunara — boleh diedit tangan.\n\
          # Nilai yang rusak diabaikan (kembali ke bawaan), shell tetap jalan.\n\
          \n\
@@ -147,7 +189,22 @@ pub fn settings_to_toml(settings: &Settings) -> String {
         update_channel = settings.update_channel.as_str(),
         last_update_check = settings.last_update_check,
         skipped_version = settings.skipped_version,
-    )
+    );
+    // dock_pins is only written once the user has customized the
+    // Dock: absent key = None (shell picks defaults), present but
+    // empty = Some([]) (user unpinned everything on purpose).
+    if let Some(pins) = &settings.dock_pins {
+        let joined = pins
+            .iter()
+            .map(|pin| encode_dock_pin(pin))
+            .collect::<Vec<_>>()
+            .join(";");
+        text.push_str(&format!(
+            "# Pin Dock pilihan lu, urutan tampil; dipisah titik koma\n\
+             dock_pins = \"{joined}\"\n"
+        ));
+    }
+    text
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -320,6 +377,16 @@ pub fn parse_settings_toml(input: &str) -> ParsedSettings {
                 Ok(v) if v >= 0 => settings.last_update_check = v,
                 _ => bad!(),
             },
+            "dock_pins" => match parse_string(value) {
+                Some(list) => {
+                    settings.dock_pins = Some(if list.is_empty() {
+                        Vec::new()
+                    } else {
+                        list.split(';').map(decode_dock_pin).collect()
+                    });
+                }
+                None => bad!(),
+            },
             "skipped_version" => match parse_string(value) {
                 Some(v) if v.is_empty() || crate::update::Version::parse(&v).is_some() => {
                     settings.skipped_version = v
@@ -368,6 +435,7 @@ pub fn changed_fields(original: &Settings, current: &Settings) -> Vec<&'static s
     check!("dock_icon_size", dock_icon_size);
     check!("dock_magnification", dock_magnification);
     check!("dock_auto_hide", dock_auto_hide);
+    check!("dock_pins", dock_pins);
     check!("menu_bar_visible", menu_bar_visible);
     check!("menu_bar_all_displays", menu_bar_all_displays);
     check!("search_hotkey", search_hotkey);
@@ -395,6 +463,11 @@ pub fn merge_for_save(mut disk: Settings, ours: &Settings, changed_fields: &[&st
             "dock_icon_size" => disk.dock_icon_size = ours.dock_icon_size,
             "dock_magnification" => disk.dock_magnification = ours.dock_magnification,
             "dock_auto_hide" => disk.dock_auto_hide = ours.dock_auto_hide,
+            // Includes the reset case: `ours.dock_pins == None`
+            // overwrites the disk pins, so the serialized file
+            // drops the `dock_pins` line entirely and the Dock
+            // falls back to defaults on next load.
+            "dock_pins" => disk.dock_pins = ours.dock_pins.clone(),
             "menu_bar_visible" => disk.menu_bar_visible = ours.menu_bar_visible,
             "menu_bar_all_displays" => disk.menu_bar_all_displays = ours.menu_bar_all_displays,
             "search_hotkey" => disk.search_hotkey = ours.search_hotkey,
@@ -429,6 +502,10 @@ mod tests {
             dock_position: DockPosition::Left,
             dock_icon_size: 64,
             dock_magnification: false,
+            dock_pins: Some(vec![
+                "app.explorer".to_string(),
+                "app.lnk:C:\\Users\\Mason\\Start Menu\\Foo Bar.lnk".to_string(),
+            ]),
             dock_auto_hide: true,
             menu_bar_visible: false,
             menu_bar_all_displays: true,
@@ -635,6 +712,100 @@ mod tests {
         // Fields the Settings app saved survive our theme toggle.
         assert_eq!(merged.dock_icon_size, 64);
         assert_eq!(merged.locale, Locale::En);
+    }
+
+    #[test]
+    fn dock_pins_round_trip_and_none_vs_empty() {
+        // None: key absent entirely, parses back to None.
+        let text = settings_to_toml(&Settings::default());
+        assert!(!text.contains("dock_pins"), "{text}");
+        assert_eq!(parse_settings_toml(&text).settings.dock_pins, None);
+
+        // Some([]): key present but empty, parses back to Some([]).
+        let empty = Settings {
+            dock_pins: Some(Vec::new()),
+            ..Settings::default()
+        };
+        let text = settings_to_toml(&empty);
+        assert!(text.contains("dock_pins = \"\""), "{text}");
+        let parsed = parse_settings_toml(&text);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.settings.dock_pins, Some(Vec::new()));
+        // Hand-written empty value means the same.
+        assert_eq!(
+            parse_settings_toml("dock_pins = \"\"\n").settings.dock_pins,
+            Some(Vec::new())
+        );
+
+        // Windows paths with spaces/backslashes, plus ids carrying
+        // the separator, a quote, and a literal percent sequence.
+        let pins = vec![
+            "app.explorer".to_string(),
+            "app.lnk:C:\\Program Files\\Foo Bar\\Foo Bar.lnk".to_string(),
+            "weird;id\"with%3Bliteral".to_string(),
+            "100%".to_string(),
+        ];
+        let original = Settings {
+            dock_pins: Some(pins.clone()),
+            ..Settings::default()
+        };
+        let text = settings_to_toml(&original);
+        assert!(text.contains("%3B"), "{text}");
+        assert!(text.contains("%22"), "{text}");
+        assert!(text.contains("%25"), "{text}");
+        let parsed = parse_settings_toml(&text);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.settings.dock_pins, Some(pins));
+
+        // Decoding is case-insensitive; unknown sequences pass through.
+        let parsed = parse_settings_toml("dock_pins = \"a%3bb;C%25d\"\n");
+        assert_eq!(
+            parsed.settings.dock_pins,
+            Some(vec!["a;b".to_string(), "C%d".to_string()])
+        );
+    }
+
+    #[test]
+    fn dock_pins_changed_and_merge() {
+        let original = Settings::default();
+        let current = Settings {
+            dock_pins: Some(vec!["app.explorer".to_string()]),
+            ..Settings::default()
+        };
+        assert_eq!(changed_fields(&original, &current), ["dock_pins"]);
+        let merged = merge_for_save(original.clone(), &current, &["dock_pins"]);
+        assert_eq!(merged.dock_pins, current.dock_pins);
+        // Not listed: disk value (None) survives.
+        let merged = merge_for_save(original, &current, &[]);
+        assert_eq!(merged.dock_pins, None);
+    }
+
+    #[test]
+    fn dock_pins_reset_merge_removes_line() {
+        // Disk has custom pins; the writer reset the Dock
+        // (dock_pins back to None) and lists the field as changed.
+        let disk = Settings {
+            dock_pins: Some(vec!["app.explorer".to_string(), "c.chrome".to_string()]),
+            ..Settings::default()
+        };
+        let ours = Settings {
+            dock_pins: None,
+            ..Settings::default()
+        };
+        let merged = merge_for_save(disk.clone(), &ours, &["dock_pins"]);
+        assert_eq!(merged.dock_pins, None);
+        // Serialized form must not keep the old line: absent key
+        // parses back to None (defaults), not the stale pins.
+        let text = settings_to_toml(&merged);
+        assert!(!text.contains("dock_pins"), "{text}");
+        assert_eq!(parse_settings_toml(&text).settings.dock_pins, None);
+        // Without the field listed as changed, disk pins survive
+        // (an unrelated writer must not reset the Dock).
+        let merged = merge_for_save(disk, &ours, &["appearance"]);
+        assert_eq!(
+            merged.dock_pins,
+            Some(vec!["app.explorer".to_string(), "c.chrome".to_string()])
+        );
     }
 
     #[test]
