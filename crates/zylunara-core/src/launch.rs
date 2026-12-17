@@ -449,11 +449,11 @@ pub fn entry_from_candidate(c: &DockCandidate) -> DockEntry {
         id: c.id.clone(),
         title: c.title.clone(),
         launch: DockLaunch::Shell(c.launch_path.clone()),
-        icon_path: Some(
-            c.target_path
-                .clone()
-                .unwrap_or_else(|| c.launch_path.clone()),
-        ),
+        // The shortcut itself, not the resolved target: the
+        // shell serves the shortcut's real icon (custom icon /
+        // index respected), while targets like Discord's
+        // Update.exe carry a generic host icon (audit M2).
+        icon_path: Some(c.launch_path.clone()),
         target_path: c.target_path.clone(),
         glyph: glyph_for_title(&c.title),
         tile_color: SHELL_TILE_COLOR,
@@ -547,38 +547,79 @@ fn title_matches_category(normalized_title: &str, category: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(' '))
 }
 
+/// Titles that are never a real app worth a Dock slot: help /
+/// readme / documentation / manual / website / release-notes /
+/// uninstall shortcuts that installers scatter through the Start
+/// Menu. Matched as whole words (or the "release notes" phrase)
+/// on the normalized title, so "7-Zip Help" and "Uninstall Foo"
+/// are junk but "HelpDesk" is not.
+fn is_junk_title(normalized_title: &str) -> bool {
+    const JUNK_WORDS: &[&str] = &[
+        "help",
+        "readme",
+        "documentation",
+        "manual",
+        "website",
+        "uninstall",
+        "uninstaller",
+    ];
+    let tokens: Vec<&str> = normalized_title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    tokens.iter().any(|t| JUNK_WORDS.contains(t))
+        || tokens.windows(2).any(|w| w == ["release", "notes"])
+}
+
 /// Default Dock when the user has never customized pins:
 /// Berkas first; then one installed app per category (browser,
-/// editor, chat, Steam, Spotify, Windows Terminal — first
-/// candidate in host order whose normalized title matches);
-/// then remaining candidates by usage (desc, title asc) filling
-/// up to `max_items - 3`; finally Catatan, Kalkulator,
-/// Pengaturan. Titles are deduped (normalized), including against
-/// the built-ins, so a "Notepad" shortcut never doubles Catatan.
-/// With no candidates this is exactly the old four built-ins.
-/// `max_items` is clamped to `4..=MAX_DOCK_ITEMS`; every entry is
+/// editor, chat, Steam, Spotify, Windows Terminal). Category
+/// names are tried in priority order (names outer, candidates
+/// inner), so Chrome wins the browser slot even when Firefox
+/// comes first in host order; a candidate matches a name by
+/// normalized title or by its target executable basename
+/// (`chrome.exe`, `code.exe`, `wt.exe`, ...), so a shortcut
+/// titled just "Chrome" or pointing at `chrome.exe` still
+/// counts. Then remaining candidates *with usage* fill up to
+/// `max_items - 3` (usage desc, title asc) — zero-usage apps
+/// are never filled in alphabetically, and junk titles
+/// (help/readme/uninstall/...) never take a slot. Finally
+/// Catatan, Kalkulator, Pengaturan. Titles are deduped
+/// (normalized), including against the built-ins, so a
+/// "Notepad" shortcut never doubles Catatan. With no candidates
+/// this is exactly the old four built-ins. `max_items` is
+/// clamped to `4..=MAX_DOCK_ITEMS`; every entry is
 /// `pinned: true`.
 pub fn select_default_dock(
     candidates: &[DockCandidate],
     locale: Locale,
     max_items: usize,
 ) -> Vec<DockEntry> {
-    const CATEGORIES: &[&[&str]] = &[
+    // (title name, target executable basename) in priority order.
+    const CATEGORIES: &[&[(&str, &str)]] = &[
         &[
-            "google chrome",
-            "microsoft edge",
-            "mozilla firefox",
-            "firefox",
-            "brave",
-            "arc",
-            "opera",
-            "vivaldi",
+            ("google chrome", "chrome.exe"),
+            ("chrome", "chrome.exe"),
+            ("microsoft edge", "msedge.exe"),
+            ("mozilla firefox", "firefox.exe"),
+            ("firefox", "firefox.exe"),
+            ("brave", "brave.exe"),
+            ("arc", "arc.exe"),
+            ("opera", "opera.exe"),
+            ("vivaldi", "vivaldi.exe"),
         ],
-        &["visual studio code", "cursor"],
-        &["discord", "telegram", "whatsapp"],
-        &["steam"],
-        &["spotify"],
-        &["windows terminal"],
+        &[("visual studio code", "code.exe"), ("cursor", "cursor.exe")],
+        &[
+            ("discord", "discord.exe"),
+            ("telegram", "telegram.exe"),
+            ("whatsapp", "whatsapp.exe"),
+        ],
+        &[("steam", "steam.exe")],
+        &[("spotify", "spotify.exe")],
+        &[
+            ("windows terminal", "windowsterminal.exe"),
+            ("windows terminal", "wt.exe"),
+        ],
     ];
     let max_items = max_items.clamp(4, MAX_DOCK_ITEMS);
     // Slots before the three trailing built-ins.
@@ -609,25 +650,48 @@ pub fn select_default_dock(
         entries.push(entry);
     };
 
-    for category in CATEGORIES {
+    'categories: for category in CATEGORIES {
         if entries.len() >= budget {
             break;
         }
-        if let Some(candidate) = candidates.iter().find(|c| {
-            !used_ids.contains(&c.id)
-                && !used_titles.contains(&normalize_title(&c.title))
-                && category
-                    .iter()
-                    .any(|name| title_matches_category(&normalize_title(&c.title), name))
-        }) {
-            take(candidate, &mut entries, &mut used_titles, &mut used_ids);
+        // Names outer, candidates inner: priority order is real,
+        // so a lower-priority browser listed first by the host
+        // never beats Chrome. Per name, a title match wins over
+        // an executable-basename match.
+        for (name, exe) in *category {
+            let eligible = |c: &&DockCandidate| {
+                !used_ids.contains(&c.id)
+                    && !used_titles.contains(&normalize_title(&c.title))
+                    && !is_junk_title(&normalize_title(&c.title))
+            };
+            let found = candidates
+                .iter()
+                .find(|c| eligible(c) && title_matches_category(&normalize_title(&c.title), name))
+                .or_else(|| {
+                    candidates.iter().find(|c| {
+                        eligible(c)
+                            && c.target_path.as_deref().is_some_and(|target| {
+                                path_basename(target).eq_ignore_ascii_case(exe)
+                            })
+                    })
+                });
+            if let Some(candidate) = found {
+                take(candidate, &mut entries, &mut used_titles, &mut used_ids);
+                continue 'categories;
+            }
         }
     }
 
     if entries.len() < budget {
+        // Fill only with apps the user actually uses: no
+        // alphabetical zero-usage fill, no junk titles.
         let mut rest: Vec<&DockCandidate> = candidates
             .iter()
-            .filter(|c| !used_ids.contains(&c.id))
+            .filter(|c| {
+                !used_ids.contains(&c.id)
+                    && c.usage_count > 0
+                    && !is_junk_title(&normalize_title(&c.title))
+            })
             .collect();
         rest.sort_by(|a, b| {
             b.usage_count
@@ -837,8 +901,8 @@ mod tests {
         assert!(entries.iter().all(|e| e.pinned));
         assert_eq!(entries[0].launch, DockLaunch::Builtin("app.explorer"));
         assert!(matches!(entries[1].launch, DockLaunch::Shell(_)));
-        // Edge lost the browser slot to Chrome (first candidate
-        // matching the category) and the fill slot to Random App.
+        // Edge lost the browser slot to Chrome (higher priority
+        // name) and the fill slot to Random App.
         assert!(!titles(&entries).contains(&"Microsoft Edge"));
     }
 
@@ -922,6 +986,118 @@ mod tests {
     }
 
     #[test]
+    fn category_priority_beats_host_order_and_bare_chrome_matches() {
+        // Firefox first (and most used), Edge second, Chrome
+        // last: Chrome still wins the browser slot. max 5 leaves
+        // room for exactly one candidate, so no fill interferes.
+        let candidates = vec![
+            candidate("c.firefox", "Mozilla Firefox", 100),
+            candidate("c.edge", "Microsoft Edge", 50),
+            candidate("c.chrome", "Google Chrome", 1),
+        ];
+        let entries = select_default_dock(&candidates, Locale::Id, 5);
+        assert_eq!(
+            titles(&entries),
+            [
+                "Berkas",
+                "Google Chrome",
+                "Catatan",
+                "Kalkulator",
+                "Pengaturan"
+            ]
+        );
+        // Bare "Chrome" title (no target to match by exe) counts.
+        let bare = DockCandidate {
+            target_path: None,
+            ..candidate("c.bare", "Chrome", 0)
+        };
+        let entries = select_default_dock(
+            &[candidate("c.firefox", "Firefox", 100), bare],
+            Locale::Id,
+            5,
+        );
+        assert_eq!(entries[1].title, "Chrome");
+    }
+
+    #[test]
+    fn category_matches_target_executable_basename() {
+        // Title says nothing useful; the target exe does
+        // (case-insensitive basename). Chrome.exe beats the
+        // Firefox title because "google chrome" is tried first.
+        let web = DockCandidate {
+            target_path: Some(r"C:\Program Files\Google\Chrome\Application\CHROME.EXE".to_string()),
+            ..candidate("c.web", "Web", 0)
+        };
+        let entries = select_default_dock(
+            &[candidate("c.firefox", "Firefox", 100), web],
+            Locale::Id,
+            5,
+        );
+        assert_eq!(entries[1].title, "Web");
+        // code.exe / wt.exe map to editor / terminal categories.
+        let editor = DockCandidate {
+            target_path: Some(r"C:\Users\M\AppData\Local\Programs\Code\Code.exe".into()),
+            ..candidate("c.editor", "Editor", 0)
+        };
+        let term = DockCandidate {
+            target_path: Some(r"C:\Users\M\AppData\Local\Microsoft\WindowsApps\wt.exe".into()),
+            ..candidate("c.term", "Terminal", 0)
+        };
+        let entries = select_default_dock(&[term, editor], Locale::Id, 6);
+        // Editor category comes before terminal in priority order.
+        assert_eq!(
+            titles(&entries),
+            [
+                "Berkas",
+                "Editor",
+                "Terminal",
+                "Catatan",
+                "Kalkulator",
+                "Pengaturan"
+            ]
+        );
+    }
+
+    #[test]
+    fn fill_skips_zero_usage_and_junk_titles() {
+        // Zero-usage everything: no alphabetical fill at all.
+        let candidates = vec![
+            candidate("c.help", "7-Zip Help", 0),
+            candidate("c.zip", "7-Zip", 0),
+            candidate("c.aaa", "AAA App", 0),
+        ];
+        let entries = select_default_dock(&candidates, Locale::Id, MAX_DOCK_ITEMS);
+        assert_eq!(
+            titles(&entries),
+            ["Berkas", "Catatan", "Kalkulator", "Pengaturan"]
+        );
+        // Junk is excluded even with usage; real used apps fill
+        // in usage order.
+        let candidates = vec![
+            candidate("c.help", "Foo Help", 99),
+            candidate("c.uninstall", "Uninstall Foo", 99),
+            candidate("c.notes", "Bar Release Notes", 99),
+            candidate("c.readme", "Readme", 99),
+            candidate("c.website", "Foo Website", 99),
+            candidate("c.beta", "Beta App", 5),
+            candidate("c.alpha", "Alpha App", 10),
+            candidate("c.zero", "Zero App", 0),
+        ];
+        let entries = select_default_dock(&candidates, Locale::Id, MAX_DOCK_ITEMS);
+        assert_eq!(
+            titles(&entries),
+            [
+                "Berkas",
+                "Alpha App",
+                "Beta App",
+                "Catatan",
+                "Kalkulator",
+                "Pengaturan"
+            ]
+        );
+    }
+
+    #[test]
     fn entry_from_candidate_fields() {
         let c = DockCandidate {
             id: "app.lnk:C:\\x\\Discord.lnk".to_string(),
@@ -935,10 +1111,8 @@ mod tests {
             entry.launch,
             DockLaunch::Shell(r"C:\x\Discord.lnk".to_string())
         );
-        assert_eq!(
-            entry.icon_path.as_deref(),
-            Some(r"C:\Users\M\AppData\Local\Discord\Update.exe")
-        );
+        // Icon comes from the shortcut, never Update.exe.
+        assert_eq!(entry.icon_path.as_deref(), Some(r"C:\x\Discord.lnk"));
         assert_eq!(entry.glyph, "D");
         assert_eq!(entry.tile_color, Color::rgba(58, 58, 64, 255));
         // `Update.exe` is a generic updater basename shared with

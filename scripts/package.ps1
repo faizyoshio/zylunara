@@ -22,11 +22,11 @@
 
 .EXAMPLE
   .\scripts\package.ps1
-  .\scripts\package.ps1 -Version 0.19.0 -SkipBuild
+  .\scripts\package.ps1 -Version 0.20.0 -SkipBuild
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.19.0",
+    [string]$Version = "0.20.0",
     [switch]$SkipBuild
 )
 

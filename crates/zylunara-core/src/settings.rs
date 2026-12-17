@@ -15,9 +15,11 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Appearance {
     Light,
-    #[default]
     Dark,
     /// Follow the operating system's light/dark choice.
+    /// Default since 0.20.0: the shell matches Windows out of
+    /// the box instead of forcing dark over a light desktop.
+    #[default]
     System,
 }
 
@@ -47,6 +49,11 @@ pub const MAX_DOCK_PINS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
+    /// Settings-file schema version (0.20.0). `2` is current;
+    /// files written before 0.20.0 have no key (treated as
+    /// version 1) and are migrated once on load — see
+    /// `crate::settings_file::parse_settings_toml`.
+    pub settings_version: u32,
     pub locale: Locale,
     pub appearance: Appearance,
     /// Opacity of glass surfaces, `MIN_GLASS_OPACITY..=MAX_GLASS_OPACITY`.
@@ -74,6 +81,12 @@ pub struct Settings {
     /// everything on purpose. The distinction matters, so the
     /// settings file only writes the key when this is `Some`.
     pub dock_pins: Option<Vec<String>>,
+    /// Whether `dock_pins` still holds the shell's auto-selected
+    /// defaults (`true`, the default) rather than a list the user
+    /// pinned/unpinned by hand (`false`). The 0.20.0 migration
+    /// clears auto pins once so the improved default selection
+    /// re-runs; hand-customized pins are never cleared.
+    pub dock_pins_auto: bool,
     /// Hide the dock until the pointer touches the screen edge.
     pub dock_auto_hide: bool,
     pub menu_bar_visible: bool,
@@ -107,10 +120,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            settings_version: 2,
             // Indonesian is a first-class locale in this project, so it is
             // the default rather than an afterthought translation.
             locale: Locale::Id,
-            appearance: Appearance::Dark,
+            appearance: Appearance::System,
             glass_opacity: 0.72,
             reduce_transparency: false,
             renderer: RendererPreference::Auto,
@@ -120,6 +134,7 @@ impl Default for Settings {
             dock_icon_size: 48,
             dock_magnification: true,
             dock_pins: None,
+            dock_pins_auto: true,
             dock_auto_hide: false,
             menu_bar_visible: true,
             menu_bar_all_displays: false,
@@ -277,6 +292,11 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.locale, Locale::Id);
         assert!(s.validate().is_ok());
+        // 0.20.0 defaults: follow Windows, schema v2, auto pins.
+        assert_eq!(s.appearance, Appearance::System);
+        assert_eq!(Appearance::default(), Appearance::System);
+        assert_eq!(s.settings_version, 2);
+        assert!(s.dock_pins_auto);
     }
 
     #[test]

@@ -4,25 +4,33 @@
 //! does it sit? The Windows layer feeds real pointer coordinates in and
 //! draws the result; it contains no layout decisions of its own.
 //!
-//! 0.19.0 layout (logical px): the glass pill is `base_size + 28` thick
-//! (76 at the 48 default) with tiles anchored to its inner edge — they
-//! grow *away* from the screen edge under magnification, overflowing
-//! into a transparent tooltip strip above/beside the pill instead of
-//! pushing the pill taller. There are no text labels under tiles any
-//! more; the hovered tile's name shows as a tooltip in that strip, and
-//! a 5px running-indicator dot sits under each tile inside the pill.
+//! 0.20.0 layout (logical px): the glass pill is `base_size + 16` thick
+//! (64 at the 48 default) with tiles anchored 11px above its bottom
+//! edge — they grow *away* from the screen edge under magnification
+//! (up to [`DOCK_MAGNIFICATION`]x), overflowing into a transparent
+//! tooltip strip above/beside the pill instead of pushing the pill
+//! taller. There are no text labels under tiles; the hovered tile's
+//! name shows as a tooltip in that strip, and a 5px running-indicator
+//! dot sits under each tile inside the pill (at the outer edge for
+//! vertical Docks). The pill hugs the current row via
+//! [`DockWindowMetrics::pill_rect_for_slots`].
 
 use crate::geometry::Rect;
 
 /// Transparent strip above a bottom Dock pill that holds the hover
 /// tooltip (and the top of magnified tiles). Never clickable.
-pub const DOCK_TOOLTIP_STRIP: f32 = 36.0;
+pub const DOCK_TOOLTIP_STRIP: f32 = 40.0;
 /// Strip inside the pill under the tiles that holds the running dot.
-pub const DOCK_INDICATOR_STRIP: f32 = 10.0;
+pub const DOCK_INDICATOR_STRIP: f32 = 7.0;
 /// Width of the transparent tooltip strip beside a vertical Dock pill.
 pub const VERTICAL_TOOLTIP_WIDTH: f32 = 150.0;
 /// Extra gap between the pinned group and the trailing built-ins.
-pub const DOCK_SEPARATOR_WIDTH: f32 = 12.0;
+pub const DOCK_SEPARATOR_WIDTH: f32 = 10.0;
+/// Default gap between neighbouring Dock tiles (logical px).
+pub const DOCK_SPACING: f32 = 6.0;
+/// Default magnification factor: a fully magnified tile is
+/// `base_size * DOCK_MAGNIFICATION` (66 at the 48 default).
+pub const DOCK_MAGNIFICATION: f32 = 1.375;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DockPosition {
@@ -243,7 +251,7 @@ pub struct DockWindowMetrics {
     /// plus `2 * padding`.
     pub width: f32,
     /// Bottom-Dock window height: `tooltip_strip + pill_thickness`
-    /// (112 at the 48 default). Vertical Docks transpose; see
+    /// (104 at the 48 default). Vertical Docks transpose; see
     /// [`DockWindowMetrics::window_size`].
     pub height: f32,
     /// Padding between the glass edge and the icon row, along the axis.
@@ -256,8 +264,8 @@ pub struct DockWindowMetrics {
     pub separator_width: f32,
     /// Transparent tooltip strip thickness (bottom Dock).
     pub tooltip_strip: f32,
-    /// Glass pill thickness across the axis: `base_size + 28`
-    /// (76 at the 48 default).
+    /// Glass pill thickness across the axis: `base_size + 16`
+    /// (64 at the 48 default).
     pub pill_thickness: f32,
     /// Running-dot strip inside the pill, under the tiles.
     pub indicator_strip: f32,
@@ -283,10 +291,10 @@ pub fn dock_window_metrics_with_separator(
     magnification: bool,
     separator_after: Option<usize>,
 ) -> DockWindowMetrics {
-    let padding = 8.0;
+    let padding = 6.0;
     let separator_width = DOCK_SEPARATOR_WIDTH;
     let tooltip_strip = DOCK_TOOLTIP_STRIP;
-    let pill_thickness = base_size + 28.0;
+    let pill_thickness = base_size + 16.0;
     let effective_max = if magnification {
         max_size.max(base_size)
     } else {
@@ -432,19 +440,19 @@ impl DockWindowMetrics {
 
     /// Vertical center of an un-magnified tile in a bottom Dock
     /// (window-relative): tiles anchor to the pill's bottom edge,
-    /// 16px above the window bottom (indicator strip + gap).
+    /// 11px above the window bottom (indicator strip + gap).
     pub fn icon_center_y(&self) -> f32 {
-        self.height - 16.0 - self.base_size / 2.0
+        self.height - 11.0 - self.base_size / 2.0
     }
 
     /// Tile rectangle for a slot in a bottom Dock (window-relative).
-    /// The tile's bottom edge is anchored 16px above the window
+    /// The tile's bottom edge is anchored 11px above the window
     /// bottom, so a magnified tile grows upward and may overflow
     /// into the tooltip strip above the pill.
     pub fn tile_rect(&self, slot: &DockSlot) -> Rect {
         Rect::new(
             slot.center - slot.size / 2.0,
-            self.height - 16.0 - slot.size,
+            self.height - 11.0 - slot.size,
             slot.size,
             slot.size,
         )
@@ -464,20 +472,47 @@ impl DockWindowMetrics {
         }
     }
 
+    /// Glass pill rectangle hugging the current row of `slots`
+    /// (0.20.0): the pill's axis length is
+    /// `total_length(slots) + 2 * padding`, centered in the window
+    /// along the axis, so the glass tracks the magnified row
+    /// instead of always spanning the fixed window. Empty slots
+    /// fall back to the full-window [`Self::pill_rect`].
+    pub fn pill_rect_for_slots(&self, slots: &[DockSlot], position: DockPosition) -> Rect {
+        if slots.is_empty() {
+            return self.pill_rect(position);
+        }
+        let len = total_length(slots) + 2.0 * self.padding;
+        match position {
+            DockPosition::Bottom => Rect::new(
+                (self.width - len) / 2.0,
+                self.tooltip_strip,
+                len,
+                self.pill_thickness,
+            ),
+            DockPosition::Left => {
+                Rect::new(0.0, (self.width - len) / 2.0, self.pill_thickness, len)
+            }
+            DockPosition::Right => Rect::new(
+                VERTICAL_TOOLTIP_WIDTH,
+                (self.width - len) / 2.0,
+                self.pill_thickness,
+                len,
+            ),
+        }
+    }
+
     /// Top-left corner of the 5x5 running-indicator dot for a slot.
     /// Bottom: centered under the tile, inside the indicator strip.
-    /// Vertical: centered across the pill, just past the tile's
-    /// base-size edge along the axis.
+    /// Vertical: at the pill's outer edge (3px in from the screen
+    /// side), centered on the tile along the axis.
     pub fn indicator_offset(&self, slot: &DockSlot, position: DockPosition) -> (f32, f32) {
         match position {
             DockPosition::Bottom => (slot.center - 2.5, self.height - self.indicator_strip),
-            DockPosition::Left => (
-                self.pill_thickness / 2.0 - 2.5,
-                slot.center + self.base_size / 2.0 + 3.0,
-            ),
+            DockPosition::Left => (3.0, slot.center - 2.5),
             DockPosition::Right => (
-                VERTICAL_TOOLTIP_WIDTH + self.pill_thickness / 2.0 - 2.5,
-                slot.center + self.base_size / 2.0 + 3.0,
+                VERTICAL_TOOLTIP_WIDTH + self.pill_thickness - 8.0,
+                slot.center - 2.5,
             ),
         }
     }
@@ -527,17 +562,17 @@ impl DockWindowMetrics {
             / 2.0;
         Some(match position {
             DockPosition::Bottom => Rect::new(
-                gap_mid,
-                self.tooltip_strip + 12.0,
-                1.0,
-                self.pill_thickness - 24.0,
+                gap_mid - 0.75,
+                self.tooltip_strip + 10.0,
+                1.5,
+                self.pill_thickness - 20.0,
             ),
-            DockPosition::Left => Rect::new(12.0, gap_mid, self.pill_thickness - 24.0, 1.0),
+            DockPosition::Left => Rect::new(10.0, gap_mid - 0.75, self.pill_thickness - 20.0, 1.5),
             DockPosition::Right => Rect::new(
-                VERTICAL_TOOLTIP_WIDTH + 12.0,
-                gap_mid,
-                self.pill_thickness - 24.0,
-                1.0,
+                VERTICAL_TOOLTIP_WIDTH + 10.0,
+                gap_mid - 0.75,
+                self.pill_thickness - 20.0,
+                1.5,
             ),
         })
     }
@@ -559,7 +594,10 @@ impl DockWindowMetrics {
         if slots.is_empty() || !px.is_finite() || !py.is_finite() {
             return None;
         }
-        let reach = self.base_size / 2.0 + self.spacing;
+        // Reach covers a fully magnified end tile plus pill
+        // padding, or the pill ends become a hover dead zone
+        // that drops magnification under the cursor (audit M4).
+        let reach = (self.max_size / 2.0 + self.padding).max(self.base_size / 2.0 + self.spacing);
         let first = slots.first().unwrap().center;
         let last = slots.last().unwrap().center;
         let axis = match position {
@@ -823,16 +861,21 @@ mod tests {
     #[test]
     fn window_metrics_fit_magnified_row() {
         let metrics = dock_window_metrics(4, 48.0, 72.0, 8.0, true);
-        // 0.19.0 pill: 48 + 28 = 76 thick, 36 tooltip strip on top.
-        assert_eq!(metrics.padding, 8.0);
-        assert_eq!(metrics.pill_thickness, 76.0);
+        // 0.20.0 pill: 48 + 16 = 64 thick, 40 tooltip strip on top.
+        assert_eq!(metrics.padding, 6.0);
+        assert_eq!(metrics.pill_thickness, 64.0);
+        assert_eq!(DOCK_TOOLTIP_STRIP, 40.0);
+        assert_eq!(DOCK_INDICATOR_STRIP, 7.0);
+        assert_eq!(DOCK_SEPARATOR_WIDTH, 10.0);
+        assert_eq!(DOCK_SPACING, 6.0);
+        assert_eq!(DOCK_MAGNIFICATION, 1.375);
         assert_eq!(metrics.tooltip_strip, DOCK_TOOLTIP_STRIP);
         assert_eq!(metrics.indicator_strip, DOCK_INDICATOR_STRIP);
-        assert_eq!(metrics.height, 112.0);
+        assert_eq!(metrics.height, 104.0);
         assert_eq!(metrics.separator_after, None);
         assert_eq!(
             metrics.pill_rect(DockPosition::Bottom),
-            Rect::new(0.0, 36.0, metrics.width, 76.0)
+            Rect::new(0.0, 40.0, metrics.width, 64.0)
         );
         for i in 0..4 {
             let cursor = metrics.padding + i as f32 * 56.0 + 24.0;
@@ -966,10 +1009,10 @@ mod tests {
         let slots = m.slots(5, None);
         let rect = m.separator_rect(&slots, DockPosition::Bottom).unwrap();
         let gap_mid = (slots[1].center + 24.0 + slots[2].center - 24.0) / 2.0;
-        assert_eq!(rect.x, gap_mid);
-        assert_eq!(rect.width, 1.0);
-        assert_eq!(rect.y, m.tooltip_strip + 12.0);
-        assert_eq!(rect.height, m.pill_thickness - 24.0);
+        assert_eq!(rect.x, gap_mid - 0.75);
+        assert_eq!(rect.width, 1.5);
+        assert_eq!(rect.y, m.tooltip_strip + 10.0);
+        assert_eq!(rect.height, m.pill_thickness - 20.0);
         // No separator configured / separator past the end: None.
         let plain = dock_window_metrics(5, 48.0, 72.0, 8.0, true);
         assert_eq!(plain.separator_rect(&slots, DockPosition::Bottom), None);
@@ -1014,12 +1057,12 @@ mod tests {
         let m = dock_window_metrics(4, 48.0, 72.0, 8.0, true);
         let slots = m.slots(4, None);
         let tile = m.tile_rect(&slots[0]);
-        // Base tile bottom anchored 16 above the window bottom.
-        assert_eq!(tile.bottom(), m.height - 16.0);
-        assert_eq!(tile.y, m.tooltip_strip + 12.0);
+        // Base tile bottom anchored 11 above the window bottom.
+        assert_eq!(tile.bottom(), m.height - 11.0);
+        assert_eq!(tile.y, m.tooltip_strip + 5.0);
         let (dx, dy) = m.indicator_offset(&slots[0], DockPosition::Bottom);
         assert_eq!(dx, slots[0].center - 2.5);
-        assert_eq!(dy, m.height - 10.0);
+        assert_eq!(dy, m.height - 7.0);
         assert!(dy >= tile.bottom(), "dot below tile");
         assert!(dy + 5.0 <= m.height, "dot inside pill");
         assert_eq!(m.icon_center_y(), tile.y + 24.0);
@@ -1043,7 +1086,7 @@ mod tests {
             "tile {tile:?} should overflow pill"
         );
         assert!(tile.y >= 0.0, "tile {tile:?} escapes window top");
-        assert_eq!(tile.bottom(), m.height - 16.0);
+        assert_eq!(tile.bottom(), m.height - 11.0);
     }
 
     #[test]
@@ -1121,7 +1164,7 @@ mod tests {
                     assert!((scale * raster - slot.size).abs() < 0.001);
                     // Tile bottom is anchored; the indicator dot
                     // below it never overlaps the tile.
-                    assert_eq!(tile.bottom(), m.height - 16.0);
+                    assert_eq!(tile.bottom(), m.height - 11.0);
                     let (_, dy) = m.indicator_offset(&slot, DockPosition::Bottom);
                     assert!(dy >= tile.bottom());
                     let (bx, by) = m.badge_layer_offset(&slot, pad);
@@ -1143,15 +1186,15 @@ mod tests {
         assert_eq!(left.height, m.width);
         assert_eq!(
             m.window_size(DockPosition::Left),
-            (VERTICAL_TOOLTIP_WIDTH + 76.0, m.width)
+            (VERTICAL_TOOLTIP_WIDTH + 64.0, m.width)
         );
         assert_eq!(
             m.pill_rect(DockPosition::Left),
-            Rect::new(0.0, 0.0, 76.0, m.width)
+            Rect::new(0.0, 0.0, 64.0, m.width)
         );
         assert_eq!(
             m.pill_rect(DockPosition::Right),
-            Rect::new(VERTICAL_TOOLTIP_WIDTH, 0.0, 76.0, m.width)
+            Rect::new(VERTICAL_TOOLTIP_WIDTH, 0.0, 64.0, m.width)
         );
         let right = dock_placement_position(work, &m, DockPosition::Right, 8.0);
         assert_eq!(right.right(), 1920.0 - 8.0);
@@ -1217,20 +1260,63 @@ mod tests {
         // Over-wide tooltip clamps to the strip.
         let tip = m.tooltip_rect(&slots[1], DockPosition::Left, 10_000.0);
         assert!(tip.right() <= left.width - 2.0);
-        // Indicator dot: pill center across, past the tile along axis.
+        // Indicator dot: outer pill edge, centered on the tile.
         let (dx, dy) = m.indicator_offset(&slots[1], DockPosition::Left);
-        assert_eq!(dx, m.pill_thickness / 2.0 - 2.5);
-        assert_eq!(dy, slots[1].center + 24.0 + 3.0);
-        let (dx, _) = m.indicator_offset(&slots[1], DockPosition::Right);
-        assert_eq!(dx, VERTICAL_TOOLTIP_WIDTH + m.pill_thickness / 2.0 - 2.5);
+        assert_eq!(dx, 3.0);
+        assert_eq!(dy, slots[1].center - 2.5);
+        let (dx, dy) = m.indicator_offset(&slots[1], DockPosition::Right);
+        assert_eq!(dx, VERTICAL_TOOLTIP_WIDTH + m.pill_thickness - 8.0);
+        assert_eq!(dy, slots[1].center - 2.5);
         // Separator hairline runs across the pill.
         let sep = m.separator_rect(&slots, DockPosition::Left).unwrap();
-        assert_eq!(sep.x, 12.0);
-        assert_eq!(sep.width, m.pill_thickness - 24.0);
-        assert_eq!(sep.height, 1.0);
+        assert_eq!(sep.x, 10.0);
+        assert_eq!(sep.width, m.pill_thickness - 20.0);
+        assert_eq!(sep.height, 1.5);
         let sep_r = m.separator_rect(&slots, DockPosition::Right).unwrap();
-        assert_eq!(sep_r.x, VERTICAL_TOOLTIP_WIDTH + 12.0);
+        assert_eq!(sep_r.x, VERTICAL_TOOLTIP_WIDTH + 10.0);
         assert_eq!(sep_r.y, sep.y);
+        assert_eq!(sep_r.width, sep.width);
+        assert_eq!(sep_r.height, 1.5);
+    }
+
+    #[test]
+    fn pill_rect_for_slots_hugs_row_and_falls_back_when_empty() {
+        let m = dock_window_metrics(4, 48.0, 66.0, DOCK_SPACING, true);
+        let slots = m.slots(4, None);
+        let len = total_length(&slots) + 2.0 * m.padding;
+        assert_eq!(
+            m.pill_rect_for_slots(&slots, DockPosition::Bottom),
+            Rect::new(
+                (m.width - len) / 2.0,
+                m.tooltip_strip,
+                len,
+                m.pill_thickness
+            )
+        );
+        assert_eq!(
+            m.pill_rect_for_slots(&slots, DockPosition::Left),
+            Rect::new(0.0, (m.width - len) / 2.0, m.pill_thickness, len)
+        );
+        assert_eq!(
+            m.pill_rect_for_slots(&slots, DockPosition::Right),
+            Rect::new(
+                VERTICAL_TOOLTIP_WIDTH,
+                (m.width - len) / 2.0,
+                m.pill_thickness,
+                len
+            )
+        );
+        // Centered on the window axis in every position.
+        let pill = m.pill_rect_for_slots(&slots, DockPosition::Bottom);
+        assert!((pill.center_x() - m.width / 2.0).abs() < 0.01);
+        // Empty slots: full-window pill_rect fallback.
+        for position in [
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+        ] {
+            assert_eq!(m.pill_rect_for_slots(&[], position), m.pill_rect(position));
+        }
     }
 
     #[test]

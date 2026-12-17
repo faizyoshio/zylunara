@@ -630,6 +630,31 @@ unsafe fn draw_layer(
                     };
                     ctx.FillRoundedRectangle(&rect, &brush);
                 }
+                DrawCmd::RoundedRectStroke {
+                    x,
+                    y,
+                    width,
+                    height,
+                    radius,
+                    color,
+                    stroke_width,
+                } => {
+                    // No glass thinning for strokes (0.20.0):
+                    // the hairline stays at its token alpha so
+                    // the edge reads over any backdrop.
+                    brush.SetColor(&color_f(*color));
+                    let rect = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: *x,
+                            top: *y,
+                            right: x + width,
+                            bottom: y + height,
+                        },
+                        radiusX: *radius,
+                        radiusY: *radius,
+                    };
+                    ctx.DrawRoundedRectangle(&rect, &brush, *stroke_width, None);
+                }
                 DrawCmd::Text {
                     text,
                     x,
@@ -729,11 +754,17 @@ pub unsafe fn wait_compositor_clock(stop_handle: isize, timeout_ms: u32) -> Paci
         return PacingWait::Error;
     }
     let handles = [HANDLE(stop_handle as *mut core::ffi::c_void)];
-    // WAIT_OBJECT_0 (0) = compositor clock; 1 = stop handle;
-    // WAIT_TIMEOUT (258) = no tick; WAIT_FAILED = error.
+    // DCompositionWaitForCompositorClock returns WAIT_OBJECT_0
+    // (0) + the index of the signaled handle in the array, or
+    // WAIT_OBJECT_0 + count when the compositor clock itself
+    // ticks. With exactly one stop handle that means: 0 = stop
+    // handle, 1 = compositor tick. (0.20.0: this mapping was
+    // inverted, so the first tick killed the pacing thread and
+    // panels froze as empty glass boxes.) WAIT_TIMEOUT (258) =
+    // no tick; WAIT_FAILED = error.
     match DCompositionWaitForCompositorClock(Some(&handles), timeout_ms) {
-        0 => PacingWait::Tick,
-        1 => PacingWait::Stop,
+        1 => PacingWait::Tick,
+        0 => PacingWait::Stop,
         258 => PacingWait::Timeout,
         _ => PacingWait::Error,
     }

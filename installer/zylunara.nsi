@@ -26,10 +26,10 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
-BrandingText "Zylunara 0.19.0 - per-user, tanpa admin / no admin"
+BrandingText "Zylunara 0.20.0 - per-user, tanpa admin / no admin"
 
 !define APPNAME "Zylunara"
-!define VERSION "0.19.0"
+!define VERSION "0.20.0"
 !define PUBLISHER "Zylunara Project"
 !define ARP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Zylunara"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -127,7 +127,7 @@ LangString DARKMODE_NOTE ${LANG_ENGLISH} "Dark-mode note: if you ever toggled Da
 LangString CAPTION_NOTE ${LANG_INDONESIAN} "Warna caption title bar yang diselaraskan Zylunara kembali ke nilai aslinya saat shell keluar (sudah terjadi di awal uninstall ini). Explorer tidak pernah diganti dan tidak ada hook/injeksi yang ditinggalkan."
 LangString CAPTION_NOTE ${LANG_ENGLISH} "Title-bar caption colors harmonized by Zylunara revert to their original values when the shell exits (already done at the start of this uninstall). Explorer was never replaced and no hooks/injection are left behind."
 
-VIProductVersion "0.19.0.0"
+VIProductVersion "0.20.0.0"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "${PUBLISHER}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "Zylunara ${VERSION} per-user installer"

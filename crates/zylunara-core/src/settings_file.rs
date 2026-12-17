@@ -125,6 +125,8 @@ pub fn settings_to_toml(settings: &Settings) -> String {
         "# Pengaturan Zylunara — boleh diedit tangan.\n\
          # Nilai yang rusak diabaikan (kembali ke bawaan), shell tetap jalan.\n\
          \n\
+         # Versi skema pengaturan; jangan diubah tangan (dipakai migrasi)\n\
+         settings_version = {settings_version}\n\
          # Bahasa antarmuka: \"id\" atau \"en\"\n\
          locale = \"{locale}\"\n\
          # Tampilan: \"light\", \"dark\", atau \"system\" (ikut Windows)\n\
@@ -146,6 +148,8 @@ pub fn settings_to_toml(settings: &Settings) -> String {
          # Ukuran ikon Dock 24..=96\n\
          dock_icon_size = {icon_size}\n\
          dock_magnification = {magnification}\n\
+         # true = pin Dock masih pilihan otomatis shell, false = pilihan lu\n\
+         dock_pins_auto = {dock_pins_auto}\n\
          dock_auto_hide = {auto_hide}\n\
          menu_bar_visible = {bar_visible}\n\
          menu_bar_all_displays = {bar_all}\n\
@@ -168,6 +172,7 @@ pub fn settings_to_toml(settings: &Settings) -> String {
          update_channel = \"{update_channel}\"\n\
          last_update_check = {last_update_check}\n\
          skipped_version = \"{skipped_version}\"\n",
+        settings_version = settings.settings_version,
         locale = settings.locale.tag(),
         appearance = settings.appearance.as_str(),
         opacity = settings.glass_opacity,
@@ -178,6 +183,7 @@ pub fn settings_to_toml(settings: &Settings) -> String {
         position = settings.dock_position.as_str(),
         icon_size = settings.dock_icon_size,
         magnification = settings.dock_magnification,
+        dock_pins_auto = settings.dock_pins_auto,
         auto_hide = settings.dock_auto_hide,
         bar_visible = settings.menu_bar_visible,
         bar_all = settings.menu_bar_all_displays,
@@ -212,6 +218,13 @@ pub struct ParsedSettings {
     pub settings: Settings,
     /// Human-readable problems, one per bad line/key. Empty = clean.
     pub warnings: Vec<String>,
+    /// True when a pre-0.20.0 file (no `settings_version`, or a
+    /// version below 2) was migrated on load: dark appearance
+    /// became `system`, auto-selected Dock pins were cleared so
+    /// the improved default selection re-runs, and
+    /// `settings_version` was stamped 2. The caller should save
+    /// the settings back so the migration runs exactly once.
+    pub migrated: bool,
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -250,6 +263,9 @@ fn parse_bool(value: &str) -> Option<bool> {
 pub fn parse_settings_toml(input: &str) -> ParsedSettings {
     let mut settings = Settings::default();
     let mut warnings = Vec::new();
+    // Schema version actually present in the file; `None` means a
+    // pre-0.20.0 file (or no file content at all).
+    let mut seen_version: Option<u32> = None;
 
     for (index, raw_line) in input.lines().enumerate() {
         let line_no = index + 1;
@@ -276,6 +292,13 @@ pub fn parse_settings_toml(input: &str) -> ParsedSettings {
         }
 
         match key.as_str() {
+            "settings_version" => match value.parse::<u32>() {
+                Ok(v) => {
+                    settings.settings_version = v;
+                    seen_version = Some(v);
+                }
+                Err(_) => bad!(),
+            },
             "locale" => match parse_string(value) {
                 Some(tag) if matches!(tag.to_ascii_lowercase().as_str(), "id" | "en" | "in") => {
                     settings.locale = Locale::parse(&tag);
@@ -320,6 +343,10 @@ pub fn parse_settings_toml(input: &str) -> ParsedSettings {
             },
             "dock_magnification" => match parse_bool(value) {
                 Some(v) => settings.dock_magnification = v,
+                None => bad!(),
+            },
+            "dock_pins_auto" => match parse_bool(value) {
+                Some(v) => settings.dock_pins_auto = v,
                 None => bad!(),
             },
             "dock_auto_hide" => match parse_bool(value) {
@@ -399,10 +426,31 @@ pub fn parse_settings_toml(input: &str) -> ParsedSettings {
         }
     }
 
+    // 0.20.0 migration (schema v1 -> v2), exactly once: files
+    // written before 0.20.0 forced a dark shell and persisted
+    // auto-selected Dock pins that the improved default
+    // selection should re-pick. An explicit light appearance is
+    // a real choice and stays; pins the user customized by hand
+    // (`dock_pins_auto = false`) are never cleared.
+    let migrated = seen_version.is_none_or(|v| v < 2);
+    if migrated {
+        if settings.appearance == Appearance::Dark {
+            settings.appearance = Appearance::System;
+        }
+        if settings.dock_pins.as_ref().is_some_and(|p| !p.is_empty()) && settings.dock_pins_auto {
+            settings.dock_pins = None;
+        }
+        settings.settings_version = 2;
+    }
+
     if settings.sanitize() {
         warnings.push("sebagian nilai di luar rentang, sudah diperbaiki".to_string());
     }
-    ParsedSettings { settings, warnings }
+    ParsedSettings {
+        settings,
+        warnings,
+        migrated,
+    }
 }
 
 /// Merge-on-write (Phase 7 audit M1): start from the settings
@@ -422,6 +470,7 @@ pub fn changed_fields(original: &Settings, current: &Settings) -> Vec<&'static s
             }
         };
     }
+    check!("settings_version", settings_version);
     check!("locale", locale);
     check!("appearance", appearance);
     check!("glass_opacity", glass_opacity);
@@ -436,6 +485,7 @@ pub fn changed_fields(original: &Settings, current: &Settings) -> Vec<&'static s
     check!("dock_magnification", dock_magnification);
     check!("dock_auto_hide", dock_auto_hide);
     check!("dock_pins", dock_pins);
+    check!("dock_pins_auto", dock_pins_auto);
     check!("menu_bar_visible", menu_bar_visible);
     check!("menu_bar_all_displays", menu_bar_all_displays);
     check!("search_hotkey", search_hotkey);
@@ -452,6 +502,7 @@ pub fn changed_fields(original: &Settings, current: &Settings) -> Vec<&'static s
 pub fn merge_for_save(mut disk: Settings, ours: &Settings, changed_fields: &[&str]) -> Settings {
     for field in changed_fields {
         match *field {
+            "settings_version" => disk.settings_version = ours.settings_version,
             "locale" => disk.locale = ours.locale,
             "appearance" => disk.appearance = ours.appearance,
             "glass_opacity" => disk.glass_opacity = ours.glass_opacity,
@@ -468,6 +519,7 @@ pub fn merge_for_save(mut disk: Settings, ours: &Settings, changed_fields: &[&st
             // drops the `dock_pins` line entirely and the Dock
             // falls back to defaults on next load.
             "dock_pins" => disk.dock_pins = ours.dock_pins.clone(),
+            "dock_pins_auto" => disk.dock_pins_auto = ours.dock_pins_auto,
             "menu_bar_visible" => disk.menu_bar_visible = ours.menu_bar_visible,
             "menu_bar_all_displays" => disk.menu_bar_all_displays = ours.menu_bar_all_displays,
             "search_hotkey" => disk.search_hotkey = ours.search_hotkey,
@@ -492,6 +544,7 @@ mod tests {
     #[test]
     fn round_trip_preserves_everything() {
         let original = Settings {
+            settings_version: 2,
             locale: Locale::En,
             appearance: Appearance::Light,
             glass_opacity: 0.85,
@@ -506,6 +559,7 @@ mod tests {
                 "app.explorer".to_string(),
                 "app.lnk:C:\\Users\\Mason\\Start Menu\\Foo Bar.lnk".to_string(),
             ]),
+            dock_pins_auto: false,
             dock_auto_hide: true,
             menu_bar_visible: false,
             menu_bar_all_displays: true,
@@ -528,13 +582,18 @@ mod tests {
         };
         let parsed = parse_settings_toml(&settings_to_toml(&original));
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert!(!parsed.migrated);
         assert_eq!(parsed.settings, original);
     }
 
     #[test]
     fn defaults_round_trip() {
-        let parsed = parse_settings_toml(&settings_to_toml(&Settings::default()));
+        let text = settings_to_toml(&Settings::default());
+        assert!(text.contains("settings_version = 2"), "{text}");
+        assert!(text.contains("dock_pins_auto = true"), "{text}");
+        let parsed = parse_settings_toml(&text);
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert!(!parsed.migrated);
         assert_eq!(parsed.settings, Settings::default());
     }
 
@@ -717,8 +776,9 @@ mod tests {
     #[test]
     fn dock_pins_round_trip_and_none_vs_empty() {
         // None: key absent entirely, parses back to None.
+        // (`dock_pins_auto` is always written; match the exact key.)
         let text = settings_to_toml(&Settings::default());
-        assert!(!text.contains("dock_pins"), "{text}");
+        assert!(!text.contains("dock_pins ="), "{text}");
         assert_eq!(parse_settings_toml(&text).settings.dock_pins, None);
 
         // Some([]): key present but empty, parses back to Some([]).
@@ -731,9 +791,12 @@ mod tests {
         let parsed = parse_settings_toml(&text);
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
         assert_eq!(parsed.settings.dock_pins, Some(Vec::new()));
-        // Hand-written empty value means the same.
+        // Hand-written empty value means the same (v2 file, so
+        // the migration does not clear it).
         assert_eq!(
-            parse_settings_toml("dock_pins = \"\"\n").settings.dock_pins,
+            parse_settings_toml("settings_version = 2\ndock_pins = \"\"\n")
+                .settings
+                .dock_pins,
             Some(Vec::new())
         );
 
@@ -758,7 +821,7 @@ mod tests {
         assert_eq!(parsed.settings.dock_pins, Some(pins));
 
         // Decoding is case-insensitive; unknown sequences pass through.
-        let parsed = parse_settings_toml("dock_pins = \"a%3bb;C%25d\"\n");
+        let parsed = parse_settings_toml("settings_version = 2\ndock_pins = \"a%3bb;C%25d\"\n");
         assert_eq!(
             parsed.settings.dock_pins,
             Some(vec!["a;b".to_string(), "C%d".to_string()])
@@ -797,7 +860,7 @@ mod tests {
         // Serialized form must not keep the old line: absent key
         // parses back to None (defaults), not the stale pins.
         let text = settings_to_toml(&merged);
-        assert!(!text.contains("dock_pins"), "{text}");
+        assert!(!text.contains("dock_pins ="), "{text}");
         assert_eq!(parse_settings_toml(&text).settings.dock_pins, None);
         // Without the field listed as changed, disk pins survive
         // (an unrelated writer must not reset the Dock).
@@ -806,6 +869,99 @@ mod tests {
             merged.dock_pins,
             Some(vec!["app.explorer".to_string(), "c.chrome".to_string()])
         );
+    }
+
+    #[test]
+    fn migration_dark_no_version_becomes_system_and_clears_auto_pins() {
+        // Pre-0.20.0 file: forced dark + auto-persisted pins, no
+        // settings_version / dock_pins_auto keys at all.
+        let parsed =
+            parse_settings_toml("appearance = \"dark\"\ndock_pins = \"app.explorer;c.chrome\"\n");
+        assert!(parsed.migrated);
+        assert_eq!(parsed.settings.appearance, Appearance::System);
+        assert_eq!(parsed.settings.dock_pins, None);
+        assert_eq!(parsed.settings.settings_version, 2);
+        assert!(parsed.settings.dock_pins_auto);
+        // Saving the migrated settings stamps v2: re-parsing the
+        // saved file does not migrate again.
+        let reparsed = parse_settings_toml(&settings_to_toml(&parsed.settings));
+        assert!(!reparsed.migrated);
+        assert_eq!(reparsed.settings, parsed.settings);
+    }
+
+    #[test]
+    fn migration_dark_v2_stays_dark_and_keeps_pins() {
+        let parsed = parse_settings_toml(
+            "settings_version = 2\nappearance = \"dark\"\ndock_pins = \"c.chrome\"\n",
+        );
+        assert!(!parsed.migrated);
+        assert_eq!(parsed.settings.appearance, Appearance::Dark);
+        assert_eq!(
+            parsed.settings.dock_pins,
+            Some(vec!["c.chrome".to_string()])
+        );
+        assert_eq!(parsed.settings.settings_version, 2);
+    }
+
+    #[test]
+    fn migration_light_no_version_stays_light() {
+        // Explicit light was a real choice even before 0.20.0.
+        let parsed = parse_settings_toml("appearance = \"light\"\n");
+        assert!(parsed.migrated);
+        assert_eq!(parsed.settings.appearance, Appearance::Light);
+        assert_eq!(parsed.settings.settings_version, 2);
+        // No appearance key at all: default is already System.
+        let parsed = parse_settings_toml("dock_icon_size = 56\n");
+        assert!(parsed.migrated);
+        assert_eq!(parsed.settings.appearance, Appearance::System);
+        assert_eq!(parsed.settings.dock_icon_size, 56);
+    }
+
+    #[test]
+    fn migration_preserves_hand_customized_pins() {
+        // dock_pins_auto = false means the user pinned these by
+        // hand; the migration must not clear them (dark still
+        // becomes system).
+        let parsed = parse_settings_toml(
+            "appearance = \"dark\"\ndock_pins_auto = false\ndock_pins = \"c.chrome\"\n",
+        );
+        assert!(parsed.migrated);
+        assert_eq!(parsed.settings.appearance, Appearance::System);
+        assert_eq!(
+            parsed.settings.dock_pins,
+            Some(vec!["c.chrome".to_string()])
+        );
+        assert!(!parsed.settings.dock_pins_auto);
+        // Explicit version 1 migrates the same as no version.
+        let parsed = parse_settings_toml("settings_version = 1\nappearance = \"dark\"\n");
+        assert!(parsed.migrated);
+        assert_eq!(parsed.settings.appearance, Appearance::System);
+        assert_eq!(parsed.settings.settings_version, 2);
+    }
+
+    #[test]
+    fn settings_version_and_dock_pins_auto_changed_and_merge() {
+        let original = Settings::default();
+        let current = Settings {
+            settings_version: 3,
+            dock_pins_auto: false,
+            ..Settings::default()
+        };
+        assert_eq!(
+            changed_fields(&original, &current),
+            ["settings_version", "dock_pins_auto"]
+        );
+        let merged = merge_for_save(
+            original.clone(),
+            &current,
+            &["settings_version", "dock_pins_auto"],
+        );
+        assert_eq!(merged.settings_version, 3);
+        assert!(!merged.dock_pins_auto);
+        // Not listed: disk values survive.
+        let merged = merge_for_save(original, &current, &[]);
+        assert_eq!(merged.settings_version, 2);
+        assert!(merged.dock_pins_auto);
     }
 
     #[test]

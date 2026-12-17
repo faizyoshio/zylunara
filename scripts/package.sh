@@ -12,13 +12,13 @@
 #   scripts/package.sh [--build] [version]
 #     --build   first run: cargo build --release --target x86_64-pc-windows-msvc --workspace
 #               (needs the MSVC target + linker set up; see docs/RELEASING.md)
-#     version   defaults to 0.19.0
+#     version   defaults to 0.20.0
 #
 # The payload folder is also what installer/zylunara.nsi consumes (makensis
 # itself normally runs on Windows; the zip is the portable artifact).
 set -euo pipefail
 
-VERSION="0.19.0"
+VERSION="0.20.0"
 BUILD=0
 for arg in "$@"; do
   case "$arg" in

@@ -59,6 +59,20 @@ pub enum DrawCmd {
         /// explicit tag, no positional heuristic).
         glass: bool,
     },
+    /// Hairline border stroke (0.20.0): drawn over a glass fill
+    /// so the border never sits *under* translucent fill (which
+    /// read as a gray band). Glass thinning is never applied to
+    /// strokes. The caller insets the rect by half the stroke
+    /// width so the stroke stays inside the fill bounds.
+    RoundedRectStroke {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        color: [u8; 4],
+        stroke_width: f32,
+    },
     Text {
         /// Borrowed for static glyphs/labels, owned for dynamic
         /// text (search query, badge counts).
@@ -104,6 +118,26 @@ impl PartialEq for DrawCmd {
                     glass: g2,
                 },
             ) => x1 == x2 && y1 == y2 && w1 == w2 && h1 == h2 && r1 == r2 && c1 == c2 && g1 == g2,
+            (
+                DrawCmd::RoundedRectStroke {
+                    x: x1,
+                    y: y1,
+                    width: w1,
+                    height: h1,
+                    radius: r1,
+                    color: c1,
+                    stroke_width: s1,
+                },
+                DrawCmd::RoundedRectStroke {
+                    x: x2,
+                    y: y2,
+                    width: w2,
+                    height: h2,
+                    radius: r2,
+                    color: c2,
+                    stroke_width: s2,
+                },
+            ) => x1 == x2 && y1 == y2 && w1 == w2 && h1 == h2 && r1 == r2 && c1 == c2 && s1 == s2,
             (
                 DrawCmd::Text {
                     text: t1,

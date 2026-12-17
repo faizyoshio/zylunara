@@ -56,9 +56,10 @@ pub struct ThemeTokens {
     pub appearance: Appearance,
     /// Glass surface fill (menu bar, panels).
     pub glass_fill: Color,
-    /// Dock pill fill (0.19.0): slightly deeper than `glass_fill`
-    /// and a touch more transparent, so the pill reads as its own
-    /// floating surface over any wallpaper.
+    /// Dock pill fill (0.20.0): slightly deeper than `glass_fill`
+    /// and more transparent (0.68x the glass opacity, unless
+    /// transparency is reduced), so the pill reads as true glass
+    /// over any wallpaper instead of an opaque slab.
     pub dock_fill: Color,
     /// Dock pill hairline border.
     pub dock_border: Color,
@@ -83,32 +84,40 @@ impl ThemeTokens {
         } else {
             24.0
         };
+        // Dock glass is more transparent than panels, but reduced
+        // transparency means opaque everywhere, Dock included.
+        let dock_opacity = if settings.reduce_transparency {
+            opacity
+        } else {
+            opacity * 0.68
+        };
         match appearance {
             Appearance::Light => ThemeTokens {
                 appearance,
                 glass_fill: Color::rgba(246, 246, 248, 255).with_alpha(opacity),
-                dock_fill: Color::rgba(246, 246, 248, 255).with_alpha(opacity * 0.82),
-                dock_border: Color::rgba(0, 0, 0, 56),
+                dock_fill: Color::rgba(246, 246, 248, 255).with_alpha(dock_opacity),
+                dock_border: Color::rgba(0, 0, 0, 40),
                 window_background: Color::rgba(255, 255, 255, 255),
                 foreground: Color::rgba(24, 24, 28, 255),
                 foreground_secondary: Color::rgba(96, 96, 104, 255),
                 accent: Color::rgba(0, 102, 204, 255),
-                border: Color::rgba(0, 0, 0, 36),
+                border: Color::rgba(0, 0, 0, 28),
                 corner_radius: 12.0,
                 blur_radius,
                 shadow_opacity: 0.18,
             },
-            // Dark is the default; System has already been resolved above.
+            // System has already been resolved above; anything not
+            // Light is Dark.
             _ => ThemeTokens {
                 appearance: Appearance::Dark,
                 glass_fill: Color::rgba(32, 32, 38, 255).with_alpha(opacity),
-                dock_fill: Color::rgba(28, 28, 32, 255).with_alpha(opacity * 0.82),
-                dock_border: Color::rgba(255, 255, 255, 72),
+                dock_fill: Color::rgba(28, 28, 32, 255).with_alpha(dock_opacity),
+                dock_border: Color::rgba(255, 255, 255, 64),
                 window_background: Color::rgba(28, 28, 32, 255),
                 foreground: Color::rgba(242, 242, 246, 255),
                 foreground_secondary: Color::rgba(168, 168, 176, 255),
                 accent: Color::rgba(64, 156, 255, 255),
-                border: Color::rgba(255, 255, 255, 40),
+                border: Color::rgba(255, 255, 255, 32),
                 corner_radius: 12.0,
                 blur_radius,
                 shadow_opacity: 0.42,
@@ -161,18 +170,20 @@ mod tests {
 
     #[test]
     fn dock_tokens_and_glass_contrast() {
-        // Default opacity 0.72: dock alpha = 0.72 * 0.82 ~= 0.59 (~150).
+        // Default opacity 0.72: dock alpha = 0.72 * 0.68 ~= 0.49 (~125).
+        // Default appearance is System; os_prefers_dark=true -> Dark.
         let dark = ThemeTokens::from_settings(&Settings::default(), true);
         assert_eq!(
             (dark.dock_fill.r, dark.dock_fill.g, dark.dock_fill.b),
             (28, 28, 32)
         );
         assert!(
-            (dark.dock_fill.a as i32 - 150).abs() <= 1,
+            (dark.dock_fill.a as i32 - 125).abs() <= 1,
             "{}",
             dark.dock_fill.a
         );
-        assert_eq!(dark.dock_border, Color::rgba(255, 255, 255, 72));
+        assert_eq!(dark.dock_border, Color::rgba(255, 255, 255, 64));
+        assert_eq!(dark.border, Color::rgba(255, 255, 255, 32));
         assert!(dark.glass_contrast_ok(), "dark glass contrast");
 
         let light = ThemeTokens::from_settings(
@@ -187,7 +198,8 @@ mod tests {
             (246, 246, 248)
         );
         assert_eq!(light.dock_fill.a, dark.dock_fill.a);
-        assert_eq!(light.dock_border, Color::rgba(0, 0, 0, 56));
+        assert_eq!(light.dock_border, Color::rgba(0, 0, 0, 40));
+        assert_eq!(light.border, Color::rgba(0, 0, 0, 28));
         assert!(light.glass_contrast_ok(), "light glass contrast");
     }
 
@@ -211,6 +223,9 @@ mod tests {
         let tokens = ThemeTokens::from_settings(&s, true);
         assert_eq!(tokens.blur_radius, 0.0);
         assert!(tokens.glass_fill.a > 240);
+        // Reduced transparency: dock multiplier is 1.0, so the
+        // pill is as opaque as the panels, not 0.68x.
+        assert_eq!(tokens.dock_fill.a, tokens.glass_fill.a);
     }
 
     #[test]

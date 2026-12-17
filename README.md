@@ -9,7 +9,7 @@ sebelumnya (itu bukan jaminan merek dagang).
 > **Status: Fase 9 — GPU blur + vsync di atas 8 fase roadmap**
 > (menu bar + Dock + pencarian cepat + pengelola berkas + pusat
 > kontrol & notifikasi + title bar aman opt-in + aplikasi
-> bawaan + installer/updater/rilis), versi **0.19.0**. Di Windows 11 sekarang ada **menu bar** di atas yang
+> bawaan + installer/updater/rilis), versi **0.20.0**. Di Windows 11 sekarang ada **menu bar** di atas yang
 > beneran bisa diklik, jam hidup format Indonesia, tombol **Cari**,
 > **Dock** di tengah di atas taskbar dengan magnifikasi pointer,
 > dan **pencarian cepat** Ctrl+Alt+Space. Baru di Fase 4:

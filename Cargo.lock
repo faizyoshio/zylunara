@@ -222,7 +222,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "zylunara"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "windows-sys",
  "zylunara-core",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "zylunara-apps"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "windows-sys",
  "zylunara-core",
@@ -242,11 +242,11 @@ dependencies = [
 
 [[package]]
 name = "zylunara-core"
-version = "0.19.0"
+version = "0.20.0"
 
 [[package]]
 name = "zylunara-files"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "windows-sys",
  "zylunara-core",
@@ -256,11 +256,11 @@ dependencies = [
 
 [[package]]
 name = "zylunara-ipc"
-version = "0.19.0"
+version = "0.20.0"
 
 [[package]]
 name = "zylunara-render"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "windows",
  "windows-numerics",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "zylunara-ui"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "windows-sys",
  "zylunara-core",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "zylunara-updater"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "windows-sys",
  "zylunara-core",

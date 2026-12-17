@@ -16,7 +16,8 @@
 //! title-bar events only while that opt-in feature is enabled).
 //!
 //! Exit paths (always available): "Keluar dari Zylunara" in the
-//! Zylunara menu or any Dock context menu, or Esc while a surface
+//! Zylunara menu, any Dock context menu, or the tray icon's
+//! right-click menu (0.20.0), or Esc while a surface
 //! has focus and no menu is open (0.19.0 removed the bar ✕).
 //! Right-click on
 //! the bar opens the Zylunara menu (it no longer exits directly, as
@@ -66,12 +67,13 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, GetObjectW, GetTextExtentPoint32W,
-    MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
-    ANTIALIASED_QUALITY, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DEFAULT_CHARSET,
-    DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, HBITMAP,
-    HDC, HFONT, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGBQUAD, TRANSPARENT,
+    CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
+    DrawTextW, EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, GetObjectW,
+    GetTextExtentPoint32W, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    BLENDFUNCTION, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+    FW_BOLD, FW_NORMAL, HBITMAP, HDC, HFONT, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    RGBQUAD, TRANSPARENT,
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{
@@ -110,31 +112,35 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Profile, SHAppBarMessage,
-    SHDefExtractIconW, SHGetDesktopFolder, SHGetFileInfoW, SHGetKnownFolderPath, ShellExecuteW,
-    ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHCONTF_FOLDERS,
-    SHCONTF_NONFOLDERS, SHFILEINFOW, SHGDN_FORPARSING, SHGDN_NORMAL, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_USEFILEATTRIBUTES,
+    SHCreateItemFromParsingName, SHDefExtractIconW, SHGetDesktopFolder, SHGetFileInfoW,
+    SHGetKnownFolderPath, ShellExecuteW, Shell_NotifyIconW, ABE_TOP, ABM_NEW, ABM_QUERYPOS,
+    ABM_REMOVE, ABM_SETPOS, APPBARDATA, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW, SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHFILEINFOW, SHGDN_FORPARSING,
+    SHGDN_NORMAL, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, EnumWindows,
-    FindWindowW, GetAncestor, GetClassNameW, GetForegroundWindow, GetIconInfo, GetMessageW,
-    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UpdateLayeredWindow, CHILDID_SELF, CS_HREDRAW, CS_VREDRAW, EVENT_OBJECT_CLOAKED,
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
-    GW_OWNER, HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IDC_ARROW, MSG, OBJID_WINDOW,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GetAncestor,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetIconInfo, GetMessageW, GetSystemMetrics,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CHILDID_SELF,
+    CS_HREDRAW, CS_VREDRAW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
+    EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, HTCLIENT,
+    HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IDC_ARROW, MF_SEPARATOR, MF_STRING, MSG, OBJID_WINDOW,
     SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CYCAPTION,
     SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, ULW_ALPHA, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER,
-    WM_USER, WNDCLASSW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    ULW_ALPHA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSW, WS_CAPTION,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use zylunara_core::allowlist::{
@@ -153,6 +159,7 @@ use zylunara_core::control_panel::{ControlHit, ControlPanelLayout, ControlTab};
 use zylunara_core::dock::{
     auto_hide_offset, choose_active_monitor, dock_placement_position,
     dock_window_metrics_with_separator, DockPosition, DockWindowMetrics, MonitorGeometry,
+    DOCK_MAGNIFICATION, DOCK_SPACING,
 };
 use zylunara_core::geometry::Rect;
 use zylunara_core::hotkey::Hotkey;
@@ -233,6 +240,14 @@ const WM_GPU_FALLBACK: u32 = WM_USER + 9;
 /// Posted by the running-indicator WinEvent callback: event in
 /// wparam, subject HWND in lparam.
 const WM_RUNNING_EVENT: u32 = WM_USER + 10;
+/// Tray (notification area) icon callback (0.20.0): lparam carries
+/// the mouse message (WM_RBUTTONUP / WM_LBUTTONDBLCLK). The tray
+/// icon is an always-findable exit path next to the clock.
+const WM_TRAY_ICON: u32 = WM_USER + 11;
+/// Bar glass thinning coefficient (0.20.0): one constant for the
+/// CPU canvas and the GPU present path so both renderers thin the
+/// bar glass identically.
+const BAR_GLASS_THIN_COEFF: f32 = 0.88;
 /// WinUser.h values windows-sys 0.59 may not export under these
 /// names in our feature set.
 const WM_POWERBROADCAST: u32 = 0x0218;
@@ -618,8 +633,8 @@ fn effective_dock_base(
         dock_window_metrics_with_separator(
             count.max(1),
             base,
-            base * 1.375,
-            8.0,
+            base * DOCK_MAGNIFICATION,
+            DOCK_SPACING,
             magnification,
             separator_after,
         )
@@ -661,8 +676,8 @@ fn recompute_dock_metrics(state: &mut AppState) {
     state.dock_metrics = dock_window_metrics_with_separator(
         state.dock_items.len().max(1),
         base,
-        base * 1.375,
-        8.0,
+        base * DOCK_MAGNIFICATION,
+        DOCK_SPACING,
         state.settings.dock_magnification,
         if state.dock_items.len() > 1 {
             Some(0)
@@ -681,7 +696,9 @@ fn recompute_dock_metrics(state: &mut AppState) {
     }
 }
 
-/// Persist `settings.dock_pins` (merge-on-write, only that field).
+/// Persist `settings.dock_pins` + `dock_pins_auto` (merge-on-write,
+/// only those fields: whether the pins were auto-selected or
+/// hand-picked must survive alongside the pins themselves).
 /// A failure — settings not writable, no settings path, or the
 /// write itself — is logged once per failure, never silent; the
 /// in-memory Dock still changes for this session either way.
@@ -697,7 +714,7 @@ fn persist_dock_pins() {
     });
     match snapshot {
         Some((settings, Some(path), true)) => {
-            if !save_settings_fields(&settings, &path, &["dock_pins"]) {
+            if !save_settings_fields(&settings, &path, &["dock_pins", "dock_pins_auto"]) {
                 eprintln!(
                     "Zylunara: pin Dock tidak tersimpan ke {}; perubahan hanya berlaku sesi ini",
                     path.display()
@@ -790,7 +807,9 @@ fn save_settings_fields(settings: &Settings, path: &PathBuf, changed_fields: &[&
     match disk_text {
         Ok(text) => {
             let parsed = parse_settings_toml(&text);
-            if !parsed.warnings.is_empty() {
+            // Migration rewrites appearance/pins once; keep the
+            // pre-migration file recoverable (audit H1).
+            if parsed.migrated || !parsed.warnings.is_empty() {
                 let backup = path.with_extension("toml.bak");
                 if !backup.exists() {
                     let _ = std::fs::copy(path, &backup);
@@ -845,7 +864,31 @@ fn load_settings() -> (Settings, Option<PathBuf>, bool) {
                     parsed.warnings.len() - 20
                 );
             }
-            (parsed.settings, Some(path), true)
+            // 0.20.0 migration (e.g. appearance pinned to the old
+            // dark default becomes System): write the migrated
+            // fields back once, merge-on-write, so the file on
+            // disk matches what the shell now runs with. Only
+            // those fields; everything else on disk survives.
+            let mut writable = true;
+            if parsed.migrated && writable {
+                writable = save_settings_fields(
+                    &parsed.settings,
+                    &path,
+                    &[
+                        "appearance",
+                        "settings_version",
+                        "dock_pins",
+                        "dock_pins_auto",
+                    ],
+                );
+                if !writable {
+                    eprintln!(
+                        "Zylunara: migrasi pengaturan tidak tersimpan ke {}; migrasi hanya berlaku sesi ini",
+                        path.display()
+                    );
+                }
+            }
+            (parsed.settings, Some(path), writable)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Genuine first run: write defaults so the user has a
@@ -895,8 +938,10 @@ fn registry_dword(subkey_path: &str, value: &str) -> Option<u32> {
 }
 
 /// OS light/dark preference from the registry
-/// (`AppsUseLightTheme`: 0 = dark). Defaults to dark, Zylunara's
-/// default appearance, when the value cannot be read.
+/// (`AppsUseLightTheme`: 0 = dark). Defaults to light (false)
+/// when the value cannot be read (0.20.0: a missing value on a
+/// light Windows must not force the dark shell; appearance
+/// itself now defaults to System).
 fn os_prefers_dark() -> bool {
     let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let value_name = wide("AppsUseLightTheme");
@@ -905,7 +950,7 @@ fn os_prefers_dark() -> bool {
     unsafe {
         let mut key: HKEY = ptr::null_mut();
         if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) != 0 {
-            return true;
+            return false;
         }
         let mut data: u32 = 0;
         let mut size = std::mem::size_of::<u32>() as u32;
@@ -919,7 +964,7 @@ fn os_prefers_dark() -> bool {
         );
         RegCloseKey(key);
         if status != 0 {
-            return true;
+            return false;
         }
         data == 0
     }
@@ -1097,8 +1142,10 @@ fn init_renderer(settings: &Settings) {
 
 /// Apply/remove acrylic per core blur policy for one surface.
 /// Membership in ACRYLIC_WINDOWS always reflects the last verified
-/// state: a failed enable or disable clears it, so glass is never
-/// thinned over a backdrop that is not there (audit L6).
+/// state: a failed enable or disable clears it (audit L6). Since
+/// 0.20.0 glass thinning no longer keys off this set — it follows
+/// the blur preference on both renderers (see present) — but the
+/// verified-state record stays for diagnostics.
 fn apply_acrylic(window: isize, kind: SurfaceKind) {
     let (blur, reduce, dark) = STATE.with(|cell| {
         cell.borrow()
@@ -1431,8 +1478,8 @@ struct Canvas {
     /// Alpha-fixup snapshot scratch (capacity retained).
     scratch: Vec<u32>,
     wide_scratch: Vec<u16>,
-    /// Glass alpha thinning coefficient for the CPU path
-    /// (0.19.0): 0.78 for the bar, 0.35 for panels so their
+    /// Glass alpha thinning coefficient for the CPU path:
+    /// `BAR_GLASS_THIN_COEFF` (0.88) for the bar, 0.35 for panels so their
     /// text stays readable, 0 for the Dock pill (its fill alpha
     /// is pre-thinned in `draw_dock`, identically on GPU/CPU).
     /// Applied as `alpha * (1 - coeff * blur_intensity)` only
@@ -1657,7 +1704,7 @@ impl Canvas {
         self.fill_rounded_inner(rect, radius, color, true);
     }
 
-    /// The bar thins glass harder (0.78) than panels (the 0.35
+    /// The bar thins glass harder (`BAR_GLASS_THIN_COEFF`) than panels (the 0.35
     /// default); the Dock passes 0 because `draw_dock` pre-thins
     /// its pill alpha for both renderers. Call before drawing
     /// glass.
@@ -1743,6 +1790,112 @@ impl Canvas {
         }
     }
 
+    /// Hairline rounded-rect stroke (0.20.0): GPU records a
+    /// `RoundedRectStroke` command (D2D DrawRoundedRectangle, no
+    /// glass thinning); CPU blends the outer rounded rect minus
+    /// the inner inset rect (half-stroke each way, matching the
+    /// centered D2D stroke), so each border
+    /// pixel is blended exactly once. Callers inset `rect` by
+    /// half the stroke width to keep the stroke inside the fill.
+    fn stroke_rounded(&mut self, rect: Rect, radius: f32, color: Color, stroke_width: f32) {
+        if let Some(scene) = self.scene.as_mut() {
+            if let Some(layer) = scene.get_mut(self.active_layers - 1) {
+                layer.cmds.push(DrawCmd::RoundedRectStroke {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    radius,
+                    color: [color.r, color.g, color.b, color.a],
+                    stroke_width,
+                });
+            }
+            return;
+        }
+        let rect = self.transform_rect(rect);
+        let radius = radius * self.cur_scale;
+        let stroke = (stroke_width * self.cur_scale).max(0.0);
+        let a = color.a as u32;
+        let premul = (a << 24)
+            | (((color.r as u32 * a) / 255) << 16)
+            | (((color.g as u32 * a) / 255) << 8)
+            | ((color.b as u32 * a) / 255);
+        let bounds = |r: Rect| {
+            (
+                (r.x * self.scale).floor() as i32,
+                (r.y * self.scale).floor() as i32,
+                (r.right() * self.scale).ceil() as i32,
+                (r.bottom() * self.scale).ceil() as i32,
+            )
+        };
+        // D2D strokes are centered on the rect path, so the CPU
+        // band is the outer rounded rect (expanded by half the
+        // stroke) minus the inner rounded rect (inset by half):
+        // identical coverage on both renderers. With the caller
+        // insetting by 0.5px, a 1px stroke covers exactly the
+        // outermost 1px of the fill.
+        let half = stroke / 2.0;
+        let outer = Rect::new(
+            rect.x - half,
+            rect.y - half,
+            rect.width + stroke,
+            rect.height + stroke,
+        );
+        let (x0, y0, x1, y1) = bounds(outer);
+        let r = ((radius + half) * self.scale)
+            .min((x1 - x0) as f32 / 2.0)
+            .min((y1 - y0) as f32 / 2.0);
+        let inner = Rect::new(
+            rect.x + half,
+            rect.y + half,
+            (rect.width - stroke).max(0.0),
+            (rect.height - stroke).max(0.0),
+        );
+        let (ix0, iy0, ix1, iy1) = bounds(inner);
+        let ir = ((radius - half).max(0.0) * self.scale)
+            .min((ix1 - ix0) as f32 / 2.0)
+            .min((iy1 - iy0) as f32 / 2.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if !Self::rounded_pixel_inside(x, y, x0, y0, x1, y1, r) {
+                    continue;
+                }
+                if inner.width > 0.0
+                    && inner.height > 0.0
+                    && Self::rounded_pixel_inside(x, y, ix0, iy0, ix1, iy1, ir)
+                {
+                    continue;
+                }
+                self.blend_pixel(x, y, premul);
+            }
+        }
+    }
+
+    /// Rounded-rect pixel containment, matching the corner test
+    /// in `fill_rounded_inner` exactly.
+    fn rounded_pixel_inside(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32, r: f32) -> bool {
+        if r <= 0.5 {
+            return x >= x0 && x < x1 && y >= y0 && y < y1;
+        }
+        let cx = if (x as f32) < x0 as f32 + r {
+            x0 as f32 + r
+        } else if (x as f32) > x1 as f32 - r {
+            x1 as f32 - r
+        } else {
+            x as f32
+        };
+        let cy = if (y as f32) < y0 as f32 + r {
+            y0 as f32 + r
+        } else if (y as f32) > y1 as f32 - r {
+            y1 as f32 - r
+        } else {
+            y as f32
+        };
+        let dx = x as f32 - cx;
+        let dy = y as f32 - cy;
+        dx * dx + dy * dy <= r * r
+    }
+
     /// Premultiplied source-over blend of one pixel.
     fn blend_pixel(&mut self, x: i32, y: i32, src: u32) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
@@ -1774,19 +1927,22 @@ impl Canvas {
         self.fill_rounded(rect, 0.0, color);
     }
 
-    /// Glass panel: border color as the outer rounded rect, glass
-    /// fill (explicitly tagged) inset by 1px.
+    /// Glass panel (0.20.0): glass fill (explicitly tagged) over
+    /// the full rect, then the border as a 1px stroke inset by
+    /// 0.5px on top. The old border-under-fill stack showed the
+    /// border color through the translucent fill as a gray band.
     fn glass_panel(&mut self, rect: Rect, radius: f32, tokens: ThemeTokens) {
-        self.fill_rounded(rect, radius, tokens.border);
-        self.fill_rounded_glass(
+        self.fill_rounded_glass(rect, radius, tokens.glass_fill);
+        self.stroke_rounded(
             Rect::new(
-                rect.x + 1.0,
-                rect.y + 1.0,
-                rect.width - 2.0,
-                rect.height - 2.0,
+                rect.x + 0.5,
+                rect.y + 0.5,
+                rect.width - 1.0,
+                rect.height - 1.0,
             ),
-            (radius - 1.0).max(0.0),
-            tokens.glass_fill,
+            (radius - 0.5).max(0.0),
+            tokens.border,
+            1.0,
         );
     }
 
@@ -1992,28 +2148,33 @@ impl Canvas {
                     cell.borrow_mut().insert(window as isize, rect);
                 });
             }
-            let acrylic = ACRYLIC_WINDOWS.with(|c| c.borrow().contains(&(window as isize)));
             let (glass_scale, locale) = STATE.with(|cell| {
                 let borrowed = cell.borrow();
                 match borrowed.as_ref() {
                     Some(state) => {
-                        // 0.19.0: bar glass thins hard over
-                        // acrylic (0.78) so the backdrop shows;
+                        // Bar glass thins hard
+                        // (`BAR_GLASS_THIN_COEFF`, shared with the
+                        // CPU canvas) so the backdrop shows;
                         // panels thin gently (0.35) for text
                         // legibility. The Dock never gets acrylic
                         // and its pill alpha is pre-thinned in
                         // draw_dock, so its coeff is 0 — thinning
-                        // here too would double-apply. Reduce-
-                        // transparency never thins (acrylic is
-                        // vetoed then anyway).
+                        // here too would double-apply. 0.20.0:
+                        // thinning follows the blur preference,
+                        // not verified acrylic state — when
+                        // acrylic failed/inactive the tint still
+                        // lightens, exactly like the CPU path.
+                        // Reduce-transparency never thins.
                         let coeff = if window as isize == state.bar_hwnd {
-                            0.78
+                            BAR_GLASS_THIN_COEFF
                         } else if window as isize == state.dock_hwnd {
                             0.0
                         } else {
                             0.35
                         };
-                        let glass = if acrylic && !state.settings.reduce_transparency {
+                        let glass = if state.settings.blur != BlurPreference::None
+                            && !state.settings.reduce_transparency
+                        {
                             1.0 - coeff * state.settings.blur_intensity.clamp(0.0, 1.0)
                         } else {
                             1.0
@@ -2251,10 +2412,15 @@ fn measure_text(text: &str, size: f32, bold: bool, scale: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Real icons (Phase 10): shell extraction (SHDefExtractIconW at a
-// DPI size bucket, SHGetFileInfoW fallback incl. .lnk targets),
-// HICON -> premultiplied BGRA, bounded cache. Any failure falls
-// back to the placeholder glyph tile — never a blank.
+// Real icons (Phase 10, upgraded 0.20.0): primary extraction is
+// IShellItemImageFactory::GetImage at 256x256 (SIIGBF_ICONONLY |
+// SIIGBF_BIGGERSIZEOK) on the .lnk/icon path itself — the same
+// image Explorer shows, at jumbo size instead of a blurry 32px
+// upscale. Fallback chain: SHDefExtractIconW at a DPI size
+// bucket, then SHGetFileInfoW. HICON/HBITMAP -> premultiplied
+// BGRA, bounded cache. Any failure falls back to the
+// placeholder glyph tile — never a blank. Built-in tiles never
+// reach extraction: they draw original vector tiles (draw_dock).
 // ---------------------------------------------------------------------------
 
 thread_local! {
@@ -2297,6 +2463,12 @@ fn icon_for_path(
 }
 
 fn extract_icon(path: &str, bucket: u32) -> Option<std::sync::Arc<zylunara_render::ImageData>> {
+    // Primary (0.20.0): shell item image at 256x256. The bucket
+    // only keys the cache/fallback size; the 256px source
+    // downscales crisply at every Dock size and magnification.
+    if let Some(image) = shell_item_image(path, bucket) {
+        return Some(image);
+    }
     let wide_path = wide(path);
     let is_lnk = path.to_ascii_lowercase().ends_with(".lnk");
     // .lnk: SHGetFileInfo resolves the target icon; direct files:
@@ -2361,6 +2533,204 @@ fn extract_icon(path: &str, bucket: u32) -> Option<std::sync::Arc<zylunara_rende
         }
     }
     None
+}
+
+/// IID_IShellItemImageFactory (ShObjIdl_core.h).
+const IID_ISHELL_ITEM_IMAGE_FACTORY: windows_sys::core::GUID = windows_sys::core::GUID {
+    data1: 0xbcc1_8b79,
+    data2: 0xba16,
+    data3: 0x442f,
+    data4: [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b],
+};
+
+/// IShellItemImageFactory vtable (IUnknown + GetImage), manual
+/// pattern mirroring zylunara-files' thumbnail extraction: the
+/// host stays on windows-sys, no COM types cross into core.
+#[repr(C)]
+struct ShellImageFactoryVtbl {
+    _query_interface: unsafe extern "system" fn(
+        *mut c_void,
+        *const windows_sys::core::GUID,
+        *mut *mut c_void,
+    ) -> i32,
+    _add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_image: unsafe extern "system" fn(*mut c_void, SIZE, i32, *mut HBITMAP) -> i32,
+}
+
+/// Initialize COM (apartment-threaded) on the UI thread exactly
+/// once, for shell item creation. Never uninitialized: the
+/// apartment must outlive every COM object the shell holds
+/// (DirectComposition included), and the UI thread lives as long
+/// as the process. A changed-mode result means an apartment
+/// already exists; shell calls proceed on it either way.
+fn ensure_ui_com() {
+    thread_local! {
+        static COM_READY: RefCell<bool> = const { RefCell::new(false) };
+    }
+    COM_READY.with(|cell| {
+        if !*cell.borrow() {
+            // SAFETY: plain apartment init on this thread;
+            // result intentionally ignored (see doc comment).
+            unsafe {
+                CoInitializeEx(ptr::null(), 0x2); // COINIT_APARTMENTTHREADED
+            }
+            *cell.borrow_mut() = true;
+        }
+    });
+}
+
+/// Shell item image for a path (.lnk, .exe, ...): the icon
+/// Explorer itself would show, requested at 256x256 with
+/// SIIGBF_ICONONLY (never a thumbnail) | SIIGBF_BIGGERSIZEOK
+/// (upscale a smaller source rather than fail).
+fn shell_item_image(path: &str, bucket: u32) -> Option<std::sync::Arc<zylunara_render::ImageData>> {
+    ensure_ui_com();
+    let wide_path = wide(path);
+    let iid = IID_ISHELL_ITEM_IMAGE_FACTORY;
+    let mut factory: *mut c_void = ptr::null_mut();
+    // SAFETY: wide_path and the IID outlive the call; factory is
+    // only used after a success HRESULT and a non-null check.
+    let hr = unsafe {
+        SHCreateItemFromParsingName(wide_path.as_ptr(), ptr::null_mut(), &iid, &mut factory)
+    };
+    if hr < 0 || factory.is_null() {
+        return None;
+    }
+    // SAFETY: factory is an IShellItemImageFactory COM object;
+    // its first word is the vtable documented for that
+    // interface. Released exactly once on every path below.
+    let (image_hr, bitmap) = unsafe {
+        let vtbl = *(factory as *const *const ShellImageFactoryVtbl);
+        let mut bitmap: HBITMAP = ptr::null_mut();
+        let image_hr = ((*vtbl).get_image)(
+            factory,
+            // Bucket-sized (<=128), not always 256: the cache
+            // holds one bitmap per path+bucket and 256px copies
+            // cost 256KB each (audit M3).
+            SIZE {
+                cx: bucket.clamp(16, 128) as i32,
+                cy: bucket.clamp(16, 128) as i32,
+            },
+            SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+            &mut bitmap,
+        );
+        ((*vtbl).release)(factory);
+        (image_hr, bitmap)
+    };
+    if image_hr < 0 || bitmap.is_null() {
+        if !bitmap.is_null() {
+            // SAFETY: ownership transferred even on failure.
+            unsafe {
+                DeleteObject(bitmap);
+            }
+        }
+        return None;
+    }
+    let image = convert_hbitmap(bitmap);
+    // SAFETY: GetImage transferred ownership of the bitmap to us.
+    unsafe {
+        DeleteObject(bitmap);
+    }
+    image
+}
+
+/// HBITMAP (from GetImage) -> premultiplied BGRA ImageData.
+/// Adapted from zylunara-files' convert_hbitmap: GetDIBits into
+/// a 32bpp top-down buffer, then alpha normalization (no alpha
+/// channel = opaque; straight alpha = premultiply; already
+/// premultiplied = untouched).
+fn convert_hbitmap(bitmap: HBITMAP) -> Option<std::sync::Arc<zylunara_render::ImageData>> {
+    // SAFETY: bitmap is a shell-transferred HBITMAP checked by
+    // the caller; every GDI handle acquired here is released
+    // before return.
+    unsafe {
+        let mut info: BITMAP = std::mem::zeroed();
+        let written = GetObjectW(
+            bitmap,
+            std::mem::size_of::<BITMAP>() as i32,
+            &mut info as *mut BITMAP as *mut c_void,
+        );
+        if written == 0 {
+            return None;
+        }
+        let width = info.bmWidth;
+        let height = (info.bmHeight as i64).unsigned_abs() as i32;
+        if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+            return None;
+        }
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if byte_len > 4 * 1024 * 1024 {
+            return None;
+        }
+        let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(screen_dc);
+        ReleaseDC(ptr::null_mut(), screen_dc);
+        if dc.is_null() {
+            return None;
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        bmi.bmiColors = [RGBQUAD {
+            rgbBlue: 0,
+            rgbGreen: 0,
+            rgbRed: 0,
+            rgbReserved: 0,
+        }];
+        let mut pixels = vec![0u8; byte_len];
+        let lines = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            pixels.as_mut_ptr() as *mut c_void,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        DeleteDC(dc);
+        if lines != height {
+            return None;
+        }
+        // Alpha normalization: shell bitmaps may arrive
+        // premultiplied, straight, or with a zero alpha channel.
+        let mut any_alpha = false;
+        let mut needs_premultiply = false;
+        for px in pixels.chunks_exact(4) {
+            let alpha = px[3];
+            any_alpha |= alpha != 0;
+            needs_premultiply |= px[0] > alpha || px[1] > alpha || px[2] > alpha;
+        }
+        if !any_alpha {
+            for px in pixels.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        } else if needs_premultiply {
+            for px in pixels.chunks_exact_mut(4) {
+                let alpha = u32::from(px[3]);
+                px[0] = ((u32::from(px[0]) * alpha) / 255) as u8;
+                px[1] = ((u32::from(px[1]) * alpha) / 255) as u8;
+                px[2] = ((u32::from(px[2]) * alpha) / 255) as u8;
+            }
+        }
+        zylunara_render::ImageData::new(width as u32, height as u32, pixels)
+    }
 }
 
 fn hicon_to_image(icon: HICON) -> Option<std::sync::Arc<zylunara_render::ImageData>> {
@@ -2458,62 +2828,147 @@ fn hicon_to_image(icon: HICON) -> Option<std::sync::Arc<zylunara_render::ImageDa
     }
 }
 
-/// Dock tile icon: real app icon when extractable. The resolved
-/// target exe wins over the .lnk (sharper, correct icon);
-/// built-ins keep their command icons, except Berkas which uses
-/// the real Explorer icon (zylunara-files has no good icon yet).
+/// Process basenames shared by unrelated apps (mirrors core
+/// `launch::GENERIC_PROCESS_NAMES`): a shortcut targeting one of
+/// these (Discord/Slack `Update.exe`, a launcher, a shell host)
+/// must take its icon from the .lnk itself, never from the
+/// generic host exe.
+const GENERIC_ICON_TARGETS: &[&str] = &[
+    "update.exe",
+    "setup.exe",
+    "install.exe",
+    "installer.exe",
+    "launcher.exe",
+    "rundll32.exe",
+    "explorer.exe",
+    "applicationframehost.exe",
+    "dllhost.exe",
+    "svchost.exe",
+];
+
+/// Dock tile icon for a real (non-built-in) app: extracted icon
+/// when available. Normally the resolved target exe wins over
+/// the .lnk (sharper, correct icon); when the target basename
+/// is generic, the .lnk/icon path wins instead (0.20.0).
+/// Built-ins never reach here — they draw vector tiles.
 fn dock_icon(
     entry: &DockEntry,
     logical_size: f32,
     scale: f32,
 ) -> Option<std::sync::Arc<zylunara_render::ImageData>> {
-    let mut candidates: Vec<String> = Vec::new();
-    if entry.id == "app.explorer" {
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            candidates.push(
-                PathBuf::from(root)
-                    .join("explorer.exe")
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+    let generic_target = entry.target_path.as_deref().is_some_and(|target| {
+        let base = target
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(target)
+            .to_ascii_lowercase();
+        GENERIC_ICON_TARGETS.contains(&base.as_str())
+    });
+    let mut candidates: Vec<&str> = Vec::new();
+    if generic_target {
+        if let Some(icon) = &entry.icon_path {
+            candidates.push(icon);
         }
-        if let Some(dir) = windows_dir() {
-            candidates.push(dir.join("explorer.exe").to_string_lossy().into_owned());
+        if let Some(target) = &entry.target_path {
+            candidates.push(target);
         }
-        candidates.push("explorer.exe".to_string());
-    }
-    if let Some(target) = &entry.target_path {
-        candidates.push(target.clone());
-    }
-    if let Some(icon) = &entry.icon_path {
-        candidates.push(icon.clone());
-    }
-    match entry.id.as_str() {
-        "app.settings" => {
-            if let Some(dir) = windows_dir() {
-                candidates.push(
-                    dir.join("ImmersiveControlPanel")
-                        .join("SystemSettings.exe")
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
+    } else {
+        if let Some(target) = &entry.target_path {
+            candidates.push(target);
         }
-        "app.notepad" => candidates.push(resolve_builtin_command("notepad.exe")),
-        "app.calculator" => candidates.push(resolve_builtin_command("calc.exe")),
-        _ => {}
+        if let Some(icon) = &entry.icon_path {
+            candidates.push(icon);
+        }
     }
     let mut seen: Vec<&str> = Vec::new();
-    for path in &candidates {
-        if path.is_empty() || seen.contains(&path.as_str()) {
+    for path in candidates {
+        if path.is_empty() || seen.contains(&path) {
             continue;
         }
-        seen.push(path.as_str());
+        seen.push(path);
         if let Some(icon) = icon_for_path(path, logical_size, scale) {
             return Some(icon);
         }
     }
     None
+}
+
+/// The four built-in tiles draw original vector artwork
+/// (0.20.0) instead of extracted system icons, so Berkas /
+/// Catatan / Kalkulator / Pengaturan look like one family and
+/// never borrow Explorer/Notepad/Settings branding.
+fn is_builtin_tile(id: &str) -> bool {
+    matches!(
+        id,
+        "app.explorer" | "app.notepad" | "app.calculator" | "app.settings"
+    )
+}
+
+/// Draw a built-in tile in tile-layer local coordinates: the
+/// tile rect is `(pad, pad, raster, raster)`. Squircle
+/// `tile_color` background + simple white shapes, all sized as
+/// fractions of `raster` so magnification stays crisp.
+fn draw_builtin_tile(canvas: &mut Canvas, entry: &DockEntry, pad: f32, raster: f32) {
+    let white = Color::rgba(255, 255, 255, 255);
+    canvas.fill_rounded(
+        Rect::new(pad, pad, raster, raster),
+        raster * 0.24,
+        entry.tile_color,
+    );
+    // Shape helper: fractions of the tile, origin at tile corner.
+    let shape = |canvas: &mut Canvas, fx: f32, fy: f32, fw: f32, fh: f32, fr: f32, color: Color| {
+        canvas.fill_rounded(
+            Rect::new(
+                pad + fx * raster,
+                pad + fy * raster,
+                fw * raster,
+                fh * raster,
+            ),
+            fr * raster,
+            color,
+        );
+    };
+    match entry.id.as_str() {
+        // Berkas: folder tab + body.
+        "app.explorer" => {
+            shape(canvas, 0.18, 0.27, 0.32, 0.12, 0.04, white);
+            shape(canvas, 0.16, 0.36, 0.68, 0.38, 0.07, white);
+        }
+        // Catatan: notebook page + ruled lines in tile color.
+        "app.notepad" => {
+            shape(canvas, 0.28, 0.17, 0.44, 0.66, 0.06, white);
+            for line_y in [0.34, 0.48, 0.62] {
+                shape(canvas, 0.37, line_y, 0.26, 0.045, 0.02, entry.tile_color);
+            }
+        }
+        // Kalkulator: display + 3x3 button dots.
+        "app.calculator" => {
+            shape(canvas, 0.24, 0.19, 0.52, 0.17, 0.05, white);
+            for row in 0..3 {
+                for col in 0..3 {
+                    shape(
+                        canvas,
+                        0.24 + col as f32 * 0.205,
+                        0.47 + row as f32 * 0.145,
+                        0.11,
+                        0.09,
+                        0.035,
+                        white,
+                    );
+                }
+            }
+        }
+        // Pengaturan: gear ring + N/S/E/W teeth + center hole.
+        "app.settings" => {
+            shape(canvas, 0.44, 0.13, 0.12, 0.17, 0.04, white);
+            shape(canvas, 0.44, 0.70, 0.12, 0.17, 0.04, white);
+            shape(canvas, 0.13, 0.44, 0.17, 0.12, 0.04, white);
+            shape(canvas, 0.70, 0.44, 0.17, 0.12, 0.04, white);
+            shape(canvas, 0.26, 0.26, 0.48, 0.48, 0.24, white);
+            shape(canvas, 0.41, 0.41, 0.18, 0.18, 0.09, entry.tile_color);
+        }
+        _ => {}
+    }
 }
 
 const MENU_KEYS: [&str; 5] = [
@@ -2569,8 +3024,30 @@ fn bar_layout(state: &AppState) -> (TopBarLayout, Vec<String>) {
         .iter()
         .map(|m| measure_text(m, 13.0, false, state.scale))
         .collect();
+    // Cari/Kontrol labels are measured too (0.20.0): their zones
+    // size to the actual text instead of a fixed width that
+    // clipped or over-padded depending on locale.
+    let search_width = measure_text(
+        &i18n::t(locale, "shell.search.button"),
+        13.0,
+        false,
+        state.scale,
+    );
+    let control_width = measure_text(
+        &i18n::t(locale, "shell.control.button"),
+        13.0,
+        false,
+        state.scale,
+    );
     let clock_width = measure_text(&state.clock_text, 13.0, false, state.scale);
-    let layout = TopBarLayout::layout(state.bar_rect.width, app_width, &menu_widths, clock_width);
+    let layout = TopBarLayout::layout(
+        state.bar_rect.width,
+        app_width,
+        &menu_widths,
+        search_width,
+        control_width,
+        clock_width,
+    );
     BAR_LAYOUT_CACHE.with(|cell| {
         *cell.borrow_mut() = Some(BarLayoutCache {
             locale,
@@ -2598,7 +3075,7 @@ fn draw_bar() -> bool {
         let Some(mut canvas) = Canvas::new(width, BAR_HEIGHT, state.scale) else {
             return false;
         };
-        canvas.set_glass_thin_coeff(0.78);
+        canvas.set_glass_thin_coeff(BAR_GLASS_THIN_COEFF);
         canvas.fill_rounded_glass(
             Rect::new(0.0, 0.0, width, BAR_HEIGHT),
             0.0,
@@ -2627,14 +3104,9 @@ fn draw_bar() -> bool {
                 )
             {
                 canvas.fill_rounded(
-                    Rect::new(
-                        zone.rect.x - 6.0,
-                        3.0,
-                        zone.rect.width + 12.0,
-                        BAR_HEIGHT - 6.0,
-                    ),
+                    Rect::new(zone.rect.x - 4.0, 4.0, zone.rect.width + 8.0, 22.0),
                     6.0,
-                    tokens.foreground.with_alpha(0.14),
+                    tokens.foreground.with_alpha(0.10),
                 );
             }
             match zone.kind {
@@ -2752,25 +3224,9 @@ fn draw_dock() -> bool {
             } else {
                 tokens.dock_fill
             };
-        // Icon-only pill (0.19.0): the window also carries a
-        // transparent tooltip strip; only the pill is glass.
-        // Border ring first, glass fill inset by 1px. Both carry
-        // alpha > 0 across the pill, so on the CPU layered path
-        // the 4px auto-hide reveal strip still receives the
-        // mouse (per-pixel alpha hit-testing).
-        let pill = metrics.pill_rect(position);
-        canvas.fill_rounded(pill, 22.0, tokens.dock_border);
-        canvas.fill_rounded_glass(
-            Rect::new(
-                pill.x + 1.0,
-                pill.y + 1.0,
-                pill.width - 2.0,
-                pill.height - 2.0,
-            ),
-            21.0,
-            dock_fill,
-        );
-
+        // Slots first (0.20.0): the pill hugs the laid-out row
+        // (`pill_rect_for_slots`), so its geometry depends on the
+        // current magnification, not the worst-case window.
         // Transform-only magnification: tile content is recorded
         // once at max size (downscale-only, crisp at full
         // magnification); per frame only layer offset/scale
@@ -2788,6 +3244,38 @@ fn draw_dock() -> bool {
         } else {
             metrics.slots_animated_into(state.dock_items.len(), None, 0.0, &mut slots);
         }
+        // Icon-only pill: the window also carries a transparent
+        // tooltip strip; only the pill is glass. Fill first, then
+        // the border as a 1px stroke inset by 0.5px on top
+        // (0.20.0 — border-under-fill read as a gray band), plus
+        // a 1px top inner highlight. Fill alpha > 0 across the
+        // pill, so on the CPU layered path the 4px auto-hide
+        // reveal strip still receives the mouse (per-pixel alpha
+        // hit-testing).
+        let pill = metrics.pill_rect_for_slots(&slots, position);
+        canvas.fill_rounded_glass(pill, 18.0, dock_fill);
+        canvas.stroke_rounded(
+            Rect::new(
+                pill.x + 0.5,
+                pill.y + 0.5,
+                pill.width - 1.0,
+                pill.height - 1.0,
+            ),
+            17.5,
+            tokens.dock_border,
+            1.0,
+        );
+        let highlight_alpha = if tokens.appearance == Appearance::Dark {
+            36
+        } else {
+            80
+        };
+        if pill.width > 36.0 {
+            canvas.fill_rect(
+                Rect::new(pill.x + 18.0, pill.y + 1.0, pill.width - 36.0, 1.0),
+                Color::rgba(255, 255, 255, highlight_alpha),
+            );
+        }
         // Separator after the first tile.
         if let Some(separator) = metrics.separator_rect(&slots, position) {
             canvas.fill_rounded(
@@ -2797,7 +3285,7 @@ fn draw_dock() -> bool {
                     tokens.foreground.r,
                     tokens.foreground.g,
                     tokens.foreground.b,
-                    48,
+                    88,
                 ),
             );
         }
@@ -2813,11 +3301,20 @@ fn draw_dock() -> bool {
                 tile.y - pad * scale,
                 scale,
             );
+            if is_builtin_tile(&entry.id) {
+                // Built-ins: original vector tile, never an
+                // extracted system icon.
+                draw_builtin_tile(&mut canvas, entry, pad, raster);
+                continue;
+            }
             match dock_icon(entry, raster, state.scale) {
-                // Real icon, full-bleed (2% inset only), no tile
-                // color behind it.
+                // Real icon with an 8%-per-side optical inset
+                // (0.20.0: extracted icons carry their own
+                // padding inconsistently; 2% read oversized
+                // next to the built-in tiles), no tile color
+                // behind it.
                 Some(icon) => {
-                    let inset = raster * 0.02;
+                    let inset = raster * 0.08;
                     canvas.draw_image(
                         &icon,
                         Rect::new(
@@ -3438,7 +3935,7 @@ fn toggle_theme() {
     if let Some((settings, path, writable)) = saved {
         if writable {
             if let Some(path) = path {
-                save_settings_fields(&settings, &path, &["appearance"]);
+                save_settings_fields(&settings, &path, &["appearance", "settings_version"]);
             }
         } else {
             // The existing settings file could not be read at
@@ -4243,6 +4740,8 @@ fn reset_dock() {
     STATE.with(|cell| {
         if let Some(state) = cell.borrow_mut().as_mut() {
             state.settings.dock_pins = None;
+            // Reset returns the Dock to auto-selection (0.20.0).
+            state.settings.dock_pins_auto = true;
             state.dock_auto_selected = false;
         }
     });
@@ -4263,6 +4762,7 @@ fn reset_dock() {
             .any(|entry| matches!(entry.launch, DockLaunch::Shell(_)))
         {
             state.settings.dock_pins = Some(items.iter().map(|entry| entry.id.clone()).collect());
+            state.settings.dock_pins_auto = true;
             state.dock_auto_selected = true;
             state.dock_items = items;
             true
@@ -4307,6 +4807,9 @@ fn toggle_dock_pin(index: usize) {
                 .map(|entry| entry.id.clone())
                 .collect(),
         );
+        // Hand-picked from now on (0.20.0): migration/auto-select
+        // must never reshuffle a manually edited Dock.
+        state.settings.dock_pins_auto = false;
         true
     });
     if changed {
@@ -5313,7 +5816,7 @@ fn sync_dark_mode(dark: bool, from_toggle: bool) {
         if let Some((settings, path, writable)) = saved {
             if writable {
                 if let Some(path) = path {
-                    save_settings_fields(&settings, &path, &["appearance"]);
+                    save_settings_fields(&settings, &path, &["appearance", "settings_version"]);
                 }
             }
             ipc_send(&Message::SettingsChanged {
@@ -5744,6 +6247,19 @@ thread_local! {
 /// animation timer, so animation can never freeze with the flag
 /// stuck.
 fn start_pacing_thread(bar: isize) -> bool {
+    // A pacing thread that exited on its own (stall/error/post
+    // failure) leaves a finished join handle behind: treat it
+    // as not running — reap it and respawn — instead of
+    // reporting a dead clock as available forever (0.20.0).
+    let finished = PACING.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|handle| handle.join.is_finished())
+            .unwrap_or(false)
+    });
+    if finished {
+        stop_pacing_thread();
+    }
     let already = PACING.with(|cell| cell.borrow().is_some());
     if already {
         return true;
@@ -5769,7 +6285,14 @@ fn start_pacing_thread(bar: isize) -> bool {
                             // SAFETY: posting scalars to our bar.
                             let posted = unsafe { PostMessageW(hwnd(bar), WM_ANIM_FRAME, 0, 0) };
                             if posted == 0 {
-                                FRAME_PENDING.store(false, Ordering::SeqCst);
+                                // Never die silently (0.20.0):
+                                // tell the UI thread to fall
+                                // back to the timer. If the post
+                                // failed because the window is
+                                // gone, this fails harmlessly too
+                                // and the watchdog timer covers
+                                // the animation.
+                                notify_pacing_dead(bar);
                                 break;
                             }
                         }
@@ -5885,6 +6408,17 @@ fn ensure_anim_timer() {
             clock_available,
         ) == PacingMode::CompositorClock
         {
+            // Watchdog (0.20.0): arm TIMER_ANIM even in
+            // compositor mode. step_animation advances by real
+            // elapsed dt, so timer + vsync ticks cannot double
+            // the speed; if the pacing thread dies and its
+            // death notice is lost, the timer still finishes
+            // the animation. step_animation kills the timer
+            // (and stops pacing) when settled.
+            // SAFETY: bar window is ours; timer id is ours.
+            if unsafe { SetTimer(hwnd(bar), TIMER_ANIM, ANIM_FRAME_MS, None) } == 0 {
+                eprintln!("Zylunara: SetTimer watchdog animasi gagal; pacing compositor saja");
+            }
             return;
         }
         // SAFETY: bar window is ours; timer id is ours.
@@ -5999,7 +6533,10 @@ fn step_animation() {
     if panel_active || settled {
         let _ = draw_panel();
     }
-    if panel_active {
+    if panel_active || settled {
+        // Settled frame too (0.20.0): the frame that reaches
+        // progress 1.0 must present the final search/control
+        // state, not freeze one frame short.
         let _ = draw_search();
         let _ = draw_control();
     }
@@ -8841,6 +9378,10 @@ fn on_index_ready() {
             }
             state.dock_auto_selected = true;
             state.settings.dock_pins = Some(items.iter().map(|entry| entry.id.clone()).collect());
+            // Auto-selected pins stay marked auto (0.20.0), so a
+            // later migration may refresh them; only a manual
+            // pin/unpin flips this to false.
+            state.settings.dock_pins_auto = true;
             state.dock_items = items;
             (true, true)
         } else if state.settings.dock_pins.is_some() {
@@ -9718,7 +10259,275 @@ fn refresh_geometry() {
     draw_dock();
 }
 
+// ---------------------------------------------------------------------------
+// Tray icon (0.20.0): an always-findable exit path next to the
+// clock. Right-click opens a native menu (search / Pengaturan /
+// Keluar dari Zylunara); double-click opens quick search. The
+// icon is drawn programmatically — dark rounded square with
+// white Z bars — no asset file, no borrowed branding.
+// ---------------------------------------------------------------------------
+
+const TRAY_ICON_ID: u32 = 1;
+const TRAY_CMD_SEARCH: usize = 1;
+const TRAY_CMD_SETTINGS: usize = 2;
+const TRAY_CMD_EXIT: usize = 3;
+
+thread_local! {
+    /// Owned tray HICON (destroyed after NIM_DELETE in quit).
+    static TRAY_ICON: RefCell<Option<isize>> = const { RefCell::new(None) };
+    /// Registered "TaskbarCreated" message id (0 = unregistered).
+    static TASKBAR_CREATED_MSG: RefCell<u32> = const { RefCell::new(0) };
+}
+
+/// The shell broadcasts this registered message when Explorer
+/// (re)starts and the notification area is rebuilt empty; the
+/// tray icon must be re-added then.
+fn taskbar_created_msg() -> u32 {
+    TASKBAR_CREATED_MSG.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        if *cached == 0 {
+            let name = wide("TaskbarCreated");
+            // SAFETY: name buffer outlives the call.
+            *cached = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+        }
+        *cached
+    })
+}
+
+/// Programmatic 32x32 tray icon: dark rounded square, white Z
+/// (top bar, diagonal, bottom bar), transparent corners.
+fn make_tray_icon() -> HICON {
+    const SIZE_PX: i32 = 32;
+    let mut pixels = [0u32; (SIZE_PX * SIZE_PX) as usize];
+    for y in 0..SIZE_PX {
+        for x in 0..SIZE_PX {
+            // Rounded corners, radius 7.
+            let cx = x.clamp(7, SIZE_PX - 8);
+            let cy = y.clamp(7, SIZE_PX - 8);
+            let (dx, dy) = (x - cx, y - cy);
+            if dx * dx + dy * dy > 49 {
+                continue;
+            }
+            let top_bar = (9..13).contains(&y) && (9..23).contains(&x);
+            let bottom_bar = (19..23).contains(&y) && (9..23).contains(&x);
+            // Diagonal from top-right to bottom-left.
+            let diag_center = 23 - (y - 9) * 14 / 10;
+            let diagonal = (9..23).contains(&y) && (x - diag_center).abs() <= 2;
+            pixels[(y * SIZE_PX + x) as usize] = if top_bar || bottom_bar || diagonal {
+                0xFFFF_FFFF
+            } else {
+                // Dark tile (28, 28, 32), opaque, premultiplied.
+                (255 << 24) | (28 << 16) | (28 << 8) | 32
+            };
+        }
+    }
+    // SAFETY: standard DIB-section creation; every handle is
+    // checked and released after CreateIconIndirect copies the
+    // bitmaps into the icon.
+    unsafe {
+        let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return ptr::null_mut();
+        }
+        let hdc = CreateCompatibleDC(screen_dc);
+        ReleaseDC(ptr::null_mut(), screen_dc);
+        if hdc.is_null() {
+            return ptr::null_mut();
+        }
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: SIZE_PX,
+            biHeight: -SIZE_PX,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        info.bmiColors = [RGBQUAD {
+            rgbBlue: 0,
+            rgbGreen: 0,
+            rgbRed: 0,
+            rgbReserved: 0,
+        }];
+        let mut bits: *mut c_void = ptr::null_mut();
+        let color = CreateDIBSection(hdc, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        DeleteDC(hdc);
+        if color.is_null() || bits.is_null() {
+            if !color.is_null() {
+                DeleteObject(color);
+            }
+            return ptr::null_mut();
+        }
+        ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
+        // 1bpp mask, all zero (alpha channel carries the shape).
+        let mask_bits = [0u8; (SIZE_PX * 4) as usize];
+        let mask = CreateBitmap(SIZE_PX, SIZE_PX, 1, 1, mask_bits.as_ptr() as *const c_void);
+        if mask.is_null() {
+            DeleteObject(color);
+            return ptr::null_mut();
+        }
+        let icon_info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let icon = CreateIconIndirect(&icon_info);
+        DeleteObject(mask);
+        DeleteObject(color);
+        icon
+    }
+}
+
+/// Add (or, after TaskbarCreated, re-add) the tray icon on the
+/// bar window. Failure is logged, never fatal: the menus remain
+/// as exit paths.
+fn tray_add(bar: isize) {
+    if bar == 0 {
+        return;
+    }
+    // Register TaskbarCreated up front so the wnd_proc check is
+    // a plain comparison from the first message on.
+    let _ = taskbar_created_msg();
+    let icon = TRAY_ICON.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let created = make_tray_icon();
+            if !created.is_null() {
+                *slot = Some(created as isize);
+            }
+        }
+        *slot
+    });
+    let Some(icon) = icon else {
+        eprintln!("Zylunara: ikon tray gagal dibuat; menu tetap jadi jalur keluar");
+        return;
+    };
+    // SAFETY: data is fully initialized below; tooltip fits the
+    // 128-wide szTip with room to spare.
+    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = hwnd(bar);
+    data.uID = TRAY_ICON_ID;
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    data.uCallbackMessage = WM_TRAY_ICON;
+    data.hIcon = icon as HICON;
+    let tip = wide("Zylunara — klik kanan untuk keluar");
+    let tip_len = tip.len().min(data.szTip.len());
+    data.szTip[..tip_len].copy_from_slice(&tip[..tip_len]);
+    // SAFETY: data outlives the call; the shell copies it.
+    if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
+        eprintln!("Zylunara: Shell_NotifyIconW NIM_ADD gagal");
+    }
+}
+
+/// Remove the tray icon (NIM_DELETE) and destroy its HICON.
+/// Called from quit() before any window is destroyed, and once
+/// more from run_shell teardown (no-op the second time).
+fn tray_remove(bar: isize) {
+    let icon = TRAY_ICON.with(|cell| cell.borrow_mut().take());
+    let Some(icon) = icon else {
+        return;
+    };
+    if bar != 0 {
+        // SAFETY: data identifies our icon by (hWnd, uID).
+        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = hwnd(bar);
+        data.uID = TRAY_ICON_ID;
+        // SAFETY: data outlives the call.
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+    }
+    // SAFETY: icon created by make_tray_icon, destroyed once.
+    unsafe {
+        DestroyIcon(icon as HICON);
+    }
+}
+
+/// Native tray context menu at the cursor. Labels: i18n where a
+/// key exists (`app.settings`, `menu.exit`); "Buka Pencarian"
+/// has no key yet, so it follows the existing literal style.
+fn show_tray_menu(bar: isize) {
+    // TrackPopupMenu pumps messages reentrantly; never stack a
+    // second tray menu inside the first (audit M1).
+    static TRAY_MENU_OPEN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if TRAY_MENU_OPEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    show_tray_menu_inner(bar);
+    TRAY_MENU_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn show_tray_menu_inner(bar: isize) {
+    let locale = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|state| state.settings.locale)
+            .unwrap_or(Locale::Id)
+    });
+    let search_label = wide(match locale {
+        Locale::En => "Open Search",
+        Locale::Id => "Buka Pencarian",
+    });
+    let settings_label = wide(&i18n::t(locale, "app.settings"));
+    let exit_label = wide(&i18n::t(locale, "menu.exit"));
+    // SAFETY: menu handle checked; label buffers outlive the
+    // AppendMenuW calls (the menu copies them) and TrackPopupMenu.
+    let command = unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        AppendMenuW(menu, MF_STRING, TRAY_CMD_SEARCH, search_label.as_ptr());
+        AppendMenuW(menu, MF_STRING, TRAY_CMD_SETTINGS, settings_label.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT, exit_label.as_ptr());
+        let mut cursor = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut cursor);
+        // The owner must be foreground or the menu will not
+        // dismiss on click-away (documented TrackPopupMenu
+        // requirement for notification-area menus).
+        SetForegroundWindow(hwnd(bar));
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            cursor.x,
+            cursor.y,
+            0,
+            hwnd(bar),
+            ptr::null(),
+        );
+        DestroyMenu(menu);
+        // Documented companion to the foreground trick above.
+        // A reentrant quit (--quit signal) may have destroyed
+        // the owner mid-menu; never post to a dead HWND.
+        if IsWindow(hwnd(bar)) != 0 {
+            PostMessageW(hwnd(bar), 0, 0, 0); // WM_NULL
+        }
+        command
+    };
+    match command as usize {
+        TRAY_CMD_SEARCH => open_search(),
+        TRAY_CMD_SETTINGS => launch_builtin_id("app.settings"),
+        TRAY_CMD_EXIT => quit(),
+        _ => {}
+    }
+}
+
 fn quit() {
+    // Tray icon out first (0.20.0): NIM_DELETE before any window
+    // is destroyed, so no ghost icon lingers by the clock.
+    let tray_bar = STATE.with(|cell| cell.borrow().as_ref().map(|s| s.bar_hwnd).unwrap_or(0));
+    tray_remove(tray_bar);
     stop_pacing_thread();
     running_uninstall_hooks();
     close_panel();
@@ -10055,7 +10864,26 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Explorer restarted: the notification area was rebuilt
+    // empty, so re-add the tray icon (0.20.0). Dynamic message
+    // id, checked before the static match.
+    let taskbar_created = taskbar_created_msg();
+    if taskbar_created != 0 && msg == taskbar_created {
+        if surface_of(window) == Surface::Bar {
+            tray_add(window as isize);
+        }
+        return 0;
+    }
     match msg {
+        WM_TRAY_ICON => {
+            // lparam carries the mouse message over the icon.
+            match lparam as u32 {
+                WM_RBUTTONUP => show_tray_menu(window as isize),
+                WM_LBUTTONDBLCLK => open_search(),
+                _ => {}
+            }
+            0
+        }
         WM_DESTROY => {
             // Closing the bar or Dock exits the whole app cleanly;
             // panel/search are popups and never exit by themselves.
@@ -10172,8 +11000,15 @@ unsafe extern "system" fn wnd_proc(
                                 // strip left inside the work-area
                                 // edge — is HTCLIENT, so touching
                                 // the strip reveals the Dock.
-                                let pill =
-                                    state.dock_metrics.pill_rect(state.settings.dock_position);
+                                // Hit area follows the DRAWN
+                                // dynamic pill, not the full
+                                // magnification window, or ~45px
+                                // of transparent glass at each
+                                // end captures clicks (audit H2).
+                                let pill = state.dock_metrics.pill_rect_for_slots(
+                                    &current_dock_slots(state),
+                                    state.settings.dock_position,
+                                );
                                 let expanded = match state.settings.dock_position {
                                     DockPosition::Bottom => Rect::new(
                                         pill.x,
@@ -11315,8 +12150,8 @@ fn run_shell(autostart: bool, after_update: Option<String>) -> Result<(), String
     let dock_metrics = dock_window_metrics_with_separator(
         dock_items.len().max(1),
         base,
-        base * 1.375,
-        8.0,
+        base * DOCK_MAGNIFICATION,
+        DOCK_SPACING,
         settings.dock_magnification,
         if dock_items.len() > 1 { Some(0) } else { None },
     );
@@ -11451,6 +12286,9 @@ fn run_shell(autostart: bool, after_update: Option<String>) -> Result<(), String
     apply_acrylic_all();
     draw_bar();
     draw_dock();
+    // Tray icon (0.20.0): always-findable exit next to the
+    // clock, even when the menu bar is hidden.
+    tray_add(bar as isize);
     refresh_running();
     check_alarms();
     arm_snooze_timer();
@@ -11526,6 +12364,7 @@ fn run_shell(autostart: bool, after_update: Option<String>) -> Result<(), String
     }
     // Restore contract + worker join even when the loop ended via
     // a path that bypassed quit() (bar destroyed, GetMessage error).
+    tray_remove(STATE.with(|cell| cell.borrow().as_ref().map(|s| s.bar_hwnd).unwrap_or(0)));
     stop_pacing_thread();
     running_uninstall_hooks();
     titlebar_shutdown();

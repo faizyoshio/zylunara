@@ -10,6 +10,76 @@ All notable Zylunara changes are recorded here, following
 [Semantic Versioning](https://semver.org/). Indonesian first, English after,
 in every entry.
 
+## [0.20.0] - 2026-12-17
+
+### Bahasa Indonesia
+- **Panel menu/Cari/Kontrol tidak lagi kotak kosong.** Penyebabnya:
+  pemetaan hasil `DCompositionWaitForCompositorClock` terbalik,
+  jadi thread pacing animasi mati di tick pertama dan panel
+  membeku di opacity 0 (yang terlihat hanya backdrop acrylic).
+  Pemetaan diperbaiki, ditambah timer watchdog selama animasi,
+  dan thread pacing yang mati sekarang terdeteksi + dihidupkan
+  lagi. Magnifikasi Dock yang ikut membeku juga hidup lagi.
+- **Jalan keluar yang jelas:** ikon system tray baru — klik
+  kanan → "Keluar dari Zylunara" (plus Buka Pencarian dan
+  Pengaturan; klik dua kali membuka pencarian). Menu Zylunara >
+  Keluar dan klik kanan Dock > Keluar tetap ada dan berfungsi.
+- Dock lebih ramping dan benar-benar kaca: pill mengikuti lebar
+  baris ikon (tidak lagi selebar magnifikasi maksimum), tebal
+  64px, radius 18, border hairline digambar sebagai stroke
+  (sebelumnya warna border memenuhi seluruh pill sehingga
+  terlihat abu-abu opak), alpha lebih rendah, separator lebih
+  terlihat, ikon dengan optical sizing.
+- Menu bar lebih transparan; tombol Cari/Kontrol tanpa pill
+  latar (highlight halus hanya saat hover), lebar zona mengikuti
+  teks.
+- Tema mengikuti Windows secara default (`appearance =
+  "system"`). Migrasi sekali dari settings lama
+  (`settings_version` 2): `dark` warisan default lama menjadi
+  `system`, dan pin Dock hasil pilihan otomatis lama dipilih
+  ulang sekali. Pilihan manual (tema/pin yang pernah diubah
+  sendiri) tidak disentuh lagi setelah migrasi.
+- Pilihan isi Dock diperbaiki: prioritas kategori benar-benar
+  berlaku (Chrome tidak lagi kalah dari urutan katalog), alias
+  "Chrome" dan pencocokan nama exe dikenali, slot pengisi
+  alfabetis dibuang (tidak ada lagi 7-Zip Help nyasar), ikon
+  diambil 256px lewat `IShellItemImageFactory` dari shortcut-nya
+  sendiri, dan tile bawaan (Berkas/Catatan/Kalkulator/
+  Pengaturan) digambar vektor orisinal, bukan ikon stub
+  System32.
+
+### English
+- **Menu/search/control panels are no longer empty boxes.** The
+  `DCompositionWaitForCompositorClock` return mapping was
+  inverted, so the animation pacing thread died on its first
+  tick and panels froze at opacity 0 (only the acrylic backdrop
+  showed). Mapping fixed, plus an animation watchdog timer and
+  dead-pacing-thread detection/respawn. Frozen Dock
+  magnification works again too.
+- **A findable way out:** new system-tray icon — right-click →
+  "Keluar dari Zylunara" (plus search and settings; double-click
+  opens search). Zylunara menu > Exit and Dock right-click >
+  Exit remain and work.
+- Slimmer, genuinely glass Dock: the pill hugs the icon row
+  (no longer worst-case magnification width), 64px thick,
+  radius 18, hairline border drawn as a stroke (the border
+  color previously filled the whole pill, reading as opaque
+  gray), lower alpha, visible separator, optically sized icons.
+- More transparent menu bar; Cari/Kontrol have no background
+  pill (subtle hover highlight only), zones sized to their text.
+- Theme follows Windows by default (`appearance = "system"`).
+  One-time migration from old settings (`settings_version` 2):
+  legacy-default `dark` becomes `system`, and previously
+  auto-selected Dock pins are re-selected once. Manual choices
+  are never touched again after the migration.
+- Dock auto-selection fixed: category priority actually applies
+  (Chrome no longer loses to catalog order), "Chrome" alias and
+  exe-basename matching recognized, alphabetical fill slots
+  removed (no more stray 7-Zip Help), icons fetched at 256px
+  via `IShellItemImageFactory` from the shortcut itself, and
+  built-in tiles (Files/Notes/Calculator/Settings) are original
+  vector drawings instead of System32 stub icons.
+
 ## [0.19.0] - 2026-12-17
 
 ### Bahasa Indonesia

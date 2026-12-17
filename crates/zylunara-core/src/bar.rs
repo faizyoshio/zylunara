@@ -14,11 +14,25 @@ pub const BAR_HEIGHT: f32 = 30.0;
 /// Horizontal padding at both ends of the bar.
 pub const BAR_PADDING: f32 = 12.0;
 /// Gap between neighbouring zones.
-pub const BAR_GAP: f32 = 16.0;
-/// Width of the quick-search zone left of the clock.
-pub const SEARCH_ZONE_WIDTH: f32 = 52.0;
-/// Width of the control-center zone between search and clock.
-pub const CONTROL_ZONE_WIDTH: f32 = 52.0;
+pub const BAR_GAP: f32 = 14.0;
+/// Minimum width of a text-sized zone (search / control center):
+/// measured text plus padding, clamped to this..=max (0.20.0 —
+/// zones hug their label instead of a fixed 52px).
+pub const TEXT_ZONE_MIN_WIDTH: f32 = 40.0;
+/// Maximum width of a text-sized zone (search / control center).
+pub const TEXT_ZONE_MAX_WIDTH: f32 = 72.0;
+
+/// Width of a text-sized zone for a measured label: text + 16px
+/// padding, clamped to `TEXT_ZONE_MIN_WIDTH..=TEXT_ZONE_MAX_WIDTH`.
+/// Non-finite/negative text width counts as 0.
+fn text_zone_width(text_width: f32) -> f32 {
+    let text_width = if text_width.is_finite() {
+        text_width.max(0.0)
+    } else {
+        0.0
+    };
+    (text_width + 16.0).clamp(TEXT_ZONE_MIN_WIDTH, TEXT_ZONE_MAX_WIDTH)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarZoneKind {
@@ -45,7 +59,10 @@ impl TopBarLayout {
     /// Lay out the bar for a window `width` logical pixels wide.
     ///
     /// `app_name_width` and each entry of `menu_widths` are measured text
-    /// widths; `clock_width` is the measured clock text width. Zones that
+    /// widths; `search_text_width` / `control_text_width` are the
+    /// measured search / control-center label widths (their zones
+    /// are text + 16, clamped 40..=72); `clock_width` is the
+    /// measured clock text width. Zones that
     /// would collide with the right-hand search/control/clock cluster
     /// are dropped
     /// from the right (menus first), so a narrow screen degrades instead
@@ -54,6 +71,8 @@ impl TopBarLayout {
         width: f32,
         app_name_width: f32,
         menu_widths: &[f32],
+        search_text_width: f32,
+        control_text_width: f32,
         clock_width: f32,
     ) -> TopBarLayout {
         let height = BAR_HEIGHT;
@@ -69,16 +88,18 @@ impl TopBarLayout {
         let clock_rect = Rect::new(clock_x, 0.0, clock_width, height);
         // Quick-search entry point: always reachable even if every
         // global hotkey chord is taken by another app.
+        let control_width = text_zone_width(control_text_width);
         let control_rect = Rect::new(
-            (clock_x - BAR_GAP - CONTROL_ZONE_WIDTH).max(0.0),
+            (clock_x - BAR_GAP - control_width).max(0.0),
             0.0,
-            CONTROL_ZONE_WIDTH,
+            control_width,
             height,
         );
+        let search_width = text_zone_width(search_text_width);
         let search_rect = Rect::new(
-            (control_rect.x - BAR_GAP - SEARCH_ZONE_WIDTH).max(0.0),
+            (control_rect.x - BAR_GAP - search_width).max(0.0),
             0.0,
-            SEARCH_ZONE_WIDTH,
+            search_width,
             height,
         );
         let left_limit = search_rect.x - BAR_GAP;
@@ -140,7 +161,7 @@ mod tests {
 
     #[test]
     fn zones_left_and_right() {
-        let layout = TopBarLayout::layout(1280.0, 70.0, &[50.0, 60.0, 70.0], 180.0);
+        let layout = TopBarLayout::layout(1280.0, 70.0, &[50.0, 60.0, 70.0], 30.0, 24.0, 180.0);
         assert_eq!(layout.height, BAR_HEIGHT);
         let app = layout.zone(BarZoneKind::AppName).unwrap();
         assert_eq!(app.rect.x, BAR_PADDING);
@@ -151,11 +172,27 @@ mod tests {
         assert_eq!(clock.rect.right(), 1280.0 - BAR_PADDING);
         assert_eq!(clock.rect.right(), 1280.0 - 12.0);
         assert!(layout.zone(BarZoneKind::Menu(2)).unwrap().rect.right() < clock.rect.x);
+        // Text-sized zones (0.20.0): text + 16 clamped 40..=72,
+        // BAR_GAP between neighbours.
+        assert_eq!(BAR_GAP, 14.0);
+        let search = layout.zone(BarZoneKind::Search).unwrap();
+        let control = layout.zone(BarZoneKind::Control).unwrap();
+        assert_eq!(search.rect.width, 46.0); // 30 + 16
+        assert_eq!(control.rect.width, 40.0); // 24 + 16 = 40 (min)
+        assert_eq!(control.rect.right(), clock.rect.x - BAR_GAP);
+        assert_eq!(search.rect.right(), control.rect.x - BAR_GAP);
+        // Clamps: tiny text -> 40, huge text -> 72, NaN -> 40.
+        let layout = TopBarLayout::layout(1280.0, 70.0, &[], 4.0, 200.0, 180.0);
+        assert_eq!(layout.zone(BarZoneKind::Search).unwrap().rect.width, 40.0);
+        assert_eq!(layout.zone(BarZoneKind::Control).unwrap().rect.width, 72.0);
+        let layout = TopBarLayout::layout(1280.0, 70.0, &[], f32::NAN, -5.0, 180.0);
+        assert_eq!(layout.zone(BarZoneKind::Search).unwrap().rect.width, 40.0);
+        assert_eq!(layout.zone(BarZoneKind::Control).unwrap().rect.width, 40.0);
     }
 
     #[test]
     fn hit_testing() {
-        let layout = TopBarLayout::layout(1280.0, 70.0, &[50.0], 180.0);
+        let layout = TopBarLayout::layout(1280.0, 70.0, &[50.0], 30.0, 24.0, 180.0);
         assert_eq!(layout.hit_test(20.0, 16.0), Some(BarZoneKind::AppName));
         assert_eq!(layout.hit_test(110.0, 16.0), Some(BarZoneKind::Menu(0)));
         // Past the clock's right edge (width - BAR_PADDING) is dead.
@@ -174,7 +211,8 @@ mod tests {
 
     #[test]
     fn narrow_screen_drops_menus_instead_of_overlapping() {
-        let layout = TopBarLayout::layout(420.0, 70.0, &[50.0, 60.0, 70.0, 80.0], 180.0);
+        let layout =
+            TopBarLayout::layout(420.0, 70.0, &[50.0, 60.0, 70.0, 80.0], 30.0, 24.0, 180.0);
         // Clock always survives; menus that would collide drop.
         assert!(layout.zone(BarZoneKind::Clock).is_some());
         let clock_x = layout.zone(BarZoneKind::Clock).unwrap().rect.x;
@@ -187,7 +225,7 @@ mod tests {
 
     #[test]
     fn zero_width_is_empty_but_safe() {
-        let layout = TopBarLayout::layout(0.0, 70.0, &[50.0], 180.0);
+        let layout = TopBarLayout::layout(0.0, 70.0, &[50.0], 30.0, 24.0, 180.0);
         assert!(layout.zones.is_empty());
         assert_eq!(layout.hit_test(0.0, 0.0), None);
     }
